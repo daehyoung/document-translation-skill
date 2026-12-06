@@ -1,0 +1,61 @@
+# document-translation
+
+A [Claude Code skill](https://code.claude.com/docs/en/skills) for translating a whole English document (PDF, Markdown or plain text, from a few pages to a few hundred) into Korean, and for inspecting a translation that already exists.
+
+The skill is a written procedure, not a model. It tells the agent which stages to run, in what order, and what to check before moving on:
+
+1. **Conversion** — PDF to Markdown, then compare each page with the PDF text layer before translating anything.
+2. **Clean-up** — join sentences broken across page breaks, drop running headers and footers.
+3. **Segmentation** — split the text into translation units with ids; set aside code, figures and formulas.
+4. **Glossary** — extract terms from the whole document and pick one rendering per term from its usage examples.
+5. **Translation** — send batches; accept only `{id: translation}` back.
+6. **Review** — a different model compares translation and source and decides approve, patch or reject. Rejections are capped.
+7. **Post-processing** — unify the target style and restore lost sentence-final punctuation in code.
+8. **Assembly** — put code, figures and tables back and write one file.
+9. **Inspection** — read the output, and trace every defect back to the stage it came from.
+
+Anything that can be counted is done by `scripts/tr_tool.py` rather than by the model: segmentation, batching, matching answers to ids, finding missing units, length and punctuation checks, and assembly.
+
+## Where it comes from
+
+The procedure, thresholds and prompt templates were extracted from **tr-agent**, a translation harness the author built in 2026 to translate long technical documents with small local models. tr-agent enforced the stages in code; this skill hands the same stages, roles and checks to a large model as text. Each rule in the skill is tagged as `[measured]`, `[chosen]` or `[designed only]`, and [references/evidence.md](references/evidence.md) lists what was measured, on which model and under which conditions. Most numbers there come from small local models (translategemma-12b, gpt-oss:20b, gemma4:e4b), not from Claude.
+
+## Install
+
+Clone the repository into your skills folder:
+
+```bash
+git clone https://github.com/daehyoung/document-translation-skill.git ~/.claude/skills/document-translation
+```
+
+Claude Code picks the skill up by its description; you can also call it with `/document-translation`.
+
+Requirements: Python 3.9 or later (the script uses the standard library only). For PDF conversion the procedure suggests docling, with `pdftotext` or PyMuPDF as fallbacks; these are not installed by the skill.
+
+```bash
+python3 -I scripts/tr_tool.py --help      # list of commands
+python3 -I scripts/tr_tool.py selftest    # checks that the built-in checks catch planted defects
+```
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `SKILL.md` | The procedure the agent follows, the rules and why they exist |
+| `references/stages.md` | Inputs, rules, checks and pitfalls for each stage. Read before starting |
+| `references/evidence.md` | Evidence for each rule (E1–E39): numbers, conditions, sources, and where sources disagree |
+| `references/prompts.md` | Where each prompt template came from, what was changed, and what it was tested on |
+| `templates/*.txt` | Prompt templates for translation, review, term candidates, glossary renderings and style correction |
+| `scripts/tr_tool.py` | Everything the model does not do |
+
+## Status and limits
+
+- **Draft v0.1.** Used end to end on three papers (a 6-page Nature paper and two arXiv papers) with Claude subagents translating and a different Claude model reviewing. The status note at the top of `SKILL.md` was written after the first of them and has not been updated since. It has not yet been run on a book of several hundred pages or on a scanned PDF.
+- The skill was written in Korean. This repository is an English translation of it; the English prompt templates have not been re-run against a model.
+- Source language must be English and the target language Korean: sentence splitting, punctuation and lemma rules assume English source text.
+- Batch sizes and prompt wording were measured on small local models; with a large session model the skill keeps the contract (ids in, `{id: translation}` out, placeholders unchanged, glossary followed) and starts from a default batch size.
+- `units.json` records the absolute path of the source file. Remove it before sharing a run directory.
+
+## Background
+
+The author's blog (in Korean) has a series on why a skill like this is "a program written in words": [daehyoung.github.io/blog](https://daehyoung.github.io/blog/).

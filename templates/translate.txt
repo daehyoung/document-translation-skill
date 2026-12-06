@@ -1,0 +1,20 @@
+{
+  "task": "translate",
+  "source_lang": "English",
+  "target_lang": "Korean",
+  "style": {style_json},
+  "rules": [
+    "Translate every id in translate-input. Do not leave any out.",
+    "Keep markdown symbols (#, -, *, |, 1.), code, formulas and URLs unchanged inside the translation.",
+    "Tokens of the form {{...}} are placeholders. They are markers, not text: copy them over unchanged, and do not translate, delete or reorder them.",
+    "Entries whose key starts with reference- are reference material. Do not translate them and do not put them in the response.",
+    "translate-input is the only thing to translate.",
+    "For a term listed in reference-glossary, use the rendering given there.",
+    "reference-feedback is review feedback on an earlier translation of these sentences. Use it only to avoid repeating the same mistakes.",
+    "The response is a single flat JSON object whose keys are the same ids as in translate-input. Add no explanation."
+  ],
+  "reference-glossary": {glossary},
+  "reference-feedback": {feedback},
+  "translate-input": {input_json},
+  "output_format": "{\"<id from translate-input>\": \"<Korean translation>\"}"
+}

@@ -1,0 +1,14 @@
+Map each English technical term below to its single best Korean translation, based on how the term is ACTUALLY USED in this document (context snippets given).
+
+RULES:
+1. Choose ONE consistent Korean term per entry -- this becomes the canonical translation used throughout the document.
+2. Base the choice on the provided context, not a generic dictionary meaning.
+3. If a term clearly has MULTIPLE DISTINCT meanings across the contexts, set "polysemy": true (it will be excluded from the glossary).
+
+Return ONLY a JSON object mapping each English term to {"ko": "<korean>", "polysemy": true|false}.
+Example: {"assistant": {"ko": "어시스턴트", "polysemy": false}, "cell": {"ko": "", "polysemy": true}}
+
+[TERMS WITH CONTEXT]
+{blocks}
+
+[GLOSSARY]

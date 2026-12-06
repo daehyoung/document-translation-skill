@@ -1,0 +1,26 @@
+[INSTRUCTION]
+Review the English-to-Korean translation below.
+The JSON contains both 'en' (original) and 'ko' (translated) fields for each sentence id. Compare them directly.
+Tokens of the form {{...}} are placeholders, not text. They must appear unchanged in 'ko'.
+[GLOSSARY]
+{glossary}
+[TRANSLATION JSON]
+{trans_json}
+[CRITERIA]
+1. Accuracy (does 'ko' faithfully convey the meaning of 'en'?). Natural rephrasing, splitting long sentences, and active voice are ACCEPTABLE as long as meaning is preserved -- do NOT flag non-literal but meaning-preserving translations.
+2. Style ({style})
+3. Markdown/format preservation.
+4. Terminology: where an English term is in the glossary, 'ko' should use that Korean term.
+
+Also provide:
+- "score": overall translation quality 1 (poor) to 5 (excellent).
+- "cause": if there is a quality issue, classify its ROOT CAUSE as one of:
+    "source"      -- the English 'en' itself is unclear, grammatically/semantically defective, or has extraction artifacts (typos, merged sentences, missing punctuation, fragments) that make faithful translation hard;
+    "translation" -- the 'en' is fine but the 'ko' is poor;
+  use "ok" if there is no issue.
+- "decision":
+    "APPROVED" -- no issue;
+    "PATCH"    -- small, local issues with an obvious fix (a typo, one term): put the corrected 'ko' of only those ids in "patches";
+    "REJECT"   -- meaning is wrong or content is missing; the batch will be translated again with your feedback. Do not reject for fluency alone.
+
+Return ONLY a JSON object: {"decision": "APPROVED" or "PATCH" or "REJECT", "score": 1-5, "cause": "source"|"translation"|"ok", "feedback": "...", "patches": {"<id>": "<corrected ko>"}}

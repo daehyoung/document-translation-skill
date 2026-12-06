@@ -1,0 +1,9 @@
+Extract technical terms and key concepts from the following text.
+Return ONLY a JSON array of English terms. No explanations.
+
+Example: ["LLM", "Transformer", "attention mechanism", "fine-tuning"]
+
+[TEXT]
+{text}
+
+[TERMS]

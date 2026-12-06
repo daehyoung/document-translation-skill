@@ -1,0 +1,279 @@
+# Rules per stage -- inputs, what to do, checks, pitfalls
+
+This file spells out the SKILL.md procedure stage by stage. Read it from start to finish before you start translating. The `E` numbers
+after a rule point to the evidence in [evidence.md](evidence.md). Every command has the form `python3 -I $T <command>`, where `T` is this skill's `scripts/tr_tool.py`.
+
+**The directory of one run** (do not delete it -- comparing runs is half of the analysis)
+
+```
+<document>/run-NNN/
+  run.md                source, date, conversion tool, translation/review models, batch size, target style, what changed
+  convert/              raw converter responses (JSON, md), per-page check table
+  source.md             the markdown that goes into translation (after clean-up)
+  units.json            segmentation result
+  terms/  glossary.json term candidates, usage examples, glossary
+  batches/              b0001.in.json / .prompt.txt / .out.json ...  (later rounds: g02_0001 ...)
+  review/               r0001.in.json / .out.json ...
+  style/                s0001 ...
+  translated.json       translation state (translation, reviewed or not, reject count, edit history)
+  check.json            check results
+  out/<document>.ko.md  final output
+  report.md             inspection notes and final report
+```
+
+---
+
+## 1. Conversion -- PDF to markdown
+
+**Input**: the source PDF, and whether the user said it is scanned. **Output**: the raw responses and the markdown under `convert/`.
+
+- **The user decides whether it is a scanned or a digital PDF.** Do not decide by looking inside the file (E5). If the user has not said, ask.
+- **If docling is available**, request JSON and markdown together (`to_formats=json,md`, `image_export_mode=embedded`).
+  Take the structure (headings, lists, tables, figure positions) from the JSON, the figure data from the base64 in the markdown, and the table contents from the cell grid in the JSON (E3).
+  - Read `status` and `errors[]` in the response. Even when `task_status` is success, the conversion may have failed (E30).
+  - docling's box coordinates have a different origin in each pipeline (bottom-left in the standard pipeline, top-left in VLM). Align the origins before comparing coordinates.
+- **If docling is not available**, extract the text with `pdftotext -layout` or PyMuPDF. This path was never measured in tr-agent -- heading depth,
+  lists and tables are lost, so run the checks below more closely. For a small document you may read the PDF page by page yourself and write the markdown.
+- **Scanned PDF**: the choice of OCR engine is still open (E2). docling + tesseract (which gives word boxes and confidence scores) read 14/14 pages in tr-agent's measurement.
+  If Korean is mixed in, `kor.traineddata` must be installed (if it is missing, it is silently ignored). When an open book is scanned, the edge of the facing page is read
+  as body text -- compare the OCR result with the page image, and do not try to fix it by telling the OCR model to "ignore the margins" (E2).
+
+**Conversion checks** -- show the results to the user and ask whether to go on to translation.
+
+| Check | Criterion | Evidence |
+|---|---|---|
+| Characters per page | For each page, conversion result / PDF text layer (`pdftotext -f N -l N`) >= 0.2. Leave out the cover and figure pages (where the baseline is near zero). Strip base64 before counting. Markdown has no page boundaries, so count with the text in the docling JSON -- which then includes headers and footers. A footer paragraph dropped from the markdown (199 characters in the Nature paper) does not show in this ratio; the next row catches it | E30 |
+| Discarded text | List the text that docling classified as page_header, page_footer or footnote and that is longer than 30 characters. The markdown export discards these -- in the Nature paper an author-affiliation paragraph was classified as a footer and disappeared | below |
+| When to stop | pages with a text layer < 40% -> "redo it as a scanned PDF"; pages converted successfully < 40% -> "the converter cannot read it" | E5, E30 |
+| Figures | number of figures in the source = number of figures in the output, 0 empty figures | E3 |
+| Tables | 0 raw JSON such as `{"self_ref"`; every table is a markdown table or a placeholder with its page number | E3, E35 |
+| Code | Do code blocks contain line breaks? If not, see the fixes below | E4 |
+| Lists | No section with a heading and an empty body; number of list items in the source vs. in the output | E3 |
+| Headings | Not every depth is 1; no fake headings (`# The M`, a lone number, code comments, a header repeated on every page) | E29, E26 |
+| Joins across regions | On pages with a two-column layout, boxes or captions, read each paragraph from start to end. Even when every check above passes, text from another region may be attached in the middle of a sentence | below |
+
+**Fixes** (digital PDF, when font information is available)
+- **Code line breaks**: re-read the PDF text layer using the code box coordinates the converter gave. In PyMuPDF always turn on
+  `TEXT_PRESERVE_LIGATURES | TEXT_PRESERVE_WHITESPACE` (without them, underscores become spaces). If the recovered text is not a substring
+  of the converter's text, keep the original. For a scanned PDF, mark it "needs checking against the source" (E4).
+- **Text inside figures**: text that lies entirely inside a figure box, and text the converter marked as belonging to a figure, is left out of the translation units. But keep it
+  if it is in the body font. If a figure box wraps whole code or body text, the box is only a grouping, so treat what is inside as its own type (E28).
+- **Heading depth**: take it from the PDF bookmarks (`/Outlines`) if present, otherwise from the printed table of contents, otherwise from the section number (number of dots + 1).
+  From the headings fixed this way, learn "font -> depth" and apply it to unnumbered headings in the same font; if one font maps to two depths, decide nothing.
+  "Headings" set in the body, code or caption font, and "headings" inside figures, are not headings (E29).
+- **Do not throw away facts the converter gave you**: if you drop captions, footnotes, header markers and the figure-caption links, footnotes get mixed into the body and captions disappear.
+- **Recover text classified as headers and footers** (same real run). The author affiliations and correspondence address at the bottom of page 1 were classified as page_footer and
+  dropped from the markdown. Put back in place, during clean-up, anything that is not a page number or a journal name. If you find it after translation is done, re-segment the corrected source and
+  carry the old translations over with `carry` (§9 step 5) -- this is what was done for the Nature paper in run-002. Catching it at the conversion stage is cheaper.
+- **Check two-column layouts and boxes by reading them** (this skill's first real run, 2026-12-03). On a 6-page Nature paper, docling 1.14.3 passed every check in the table,
+  with per-page character ratios of 0.99 to 1.24 and figures 4/4, yet in three places text was joined across regions in the middle of a sentence (the end of the Figure 2 caption into a box
+  paragraph, the end of a box sentence into a body paragraph, the end of the Figure 3 caption between body paragraphs). The running header on even pages became three headings, and the two boxes ended up
+  in the middle of the body. Where a paragraph ends without terminal punctuation or a sentence is grammatically cut off, compare the `prov` coordinates (page, box) in the JSON with the PDF text layer
+  (PyMuPDF blocks) to find where the text came from. Make the fix in code during clean-up (`clean.py` in the run directory), and verify it by counting characters
+  without whitespace.
+
+## 2. Clean-up -- fix the source before translation
+
+**Input**: the conversion result. **Output**: `source.md`. Do clean-up in code; do not have an LLM rewrite the text (E37).
+
+- **Join sentences broken across a page break** (E6). Join only when all of these hold:
+  the page changed, or a figure, table or code block sits in between · the preceding paragraph ends without `.?!:` · the following paragraph starts with a lowercase letter ·
+  the preceding paragraph does not end with something like "such as" that opens what follows · it is not a list, caption or table of contents. For words hyphenated across lines (`atten-` + `tion`), delete the hyphen
+  and join. Move any figure or caption that was in between to after the joined paragraph.
+  **Do not join two paragraphs on the same page with nothing between them** (they were mostly command lines, table fragments and word lists).
+  - Check after joining: apart from whitespace and the deleted hyphens, the text must be the same as before joining. If it is not, drop that join.
+- **Join headings cut by a line break.** When the converter splits a long heading over two lines, the markdown gets a heading + a paragraph, and one heading is split
+  into two translation units. The translator, trying to fit Korean word order, then puts into each unit a meaning that differs from its source fragment. `segment` reports lines that follow a heading
+  directly without a blank line, so look at the source, join what should be joined, and segment again. In a 14-page scanned paper (converted with docling) this turned up 8 places, and all 8 were cut
+  headings (this skill's trial, 2026-12-03 -- found because a translation subagent reported that one heading had been split into two ids).
+  If the markdown never puts a blank line after headings, every heading gets reported -- then look at a sample and move on.
+- **Running headers/footers**: delete them only when a line repeated verbatim on 3 or more pages (a copyright notice, the book title) shows up between body paragraphs, and
+  list what you deleted in `run.md`. There is a record of this doing harm when run unconditionally (E34).
+- **Check that the source language is English.** If it is not, stop (E31).
+
+## 3. Segmentation
+
+```bash
+python3 -I $T segment source.md --out units.json [--style-guide "style and proper-noun guidance"]   # default: tr-agent's technical-document style, plain declarative (-다)
+python3 -I $T assemble units.json --out /tmp/rt.md --source-only   # round-trip: must be identical except for whitespace
+```
+
+- Units: a paragraph is split into sentences; a heading, a list item, a quotation and a table cell to be translated each become one unit. A list item is not split
+  into sentences (same as tr-agent).
+- Blocks that are not translated: fenced code, `$$` math, HTML blocks and comments, image-only lines. Assembly puts them back in place.
+- Ranges kept in the source language: everything from a `<!-- notranslate -->` line to a `<!-- /notranslate -->` line (both lines included) does not become translation units and is carried over
+  verbatim. During clean-up, wrap what the user decided to keep in the original, such as bibliography entries. If the closing line is missing, `segment` stops.
+- Table cells: translate only cells that contain words. Leave identifiers (`create_image`, `camelCase`), numbers, short uppercase abbreviations and code cells as they are (E35).
+- Masking: model control tokens inside sentences, such as `<|...|>` and `[EOS]`, and any `{{...}}` already in the source are masked as `{{M1}}` (E12).
+  The pattern list is the same as tr-agent's production configuration. Bracketed citations like `[Smith]` are masked too -- they come back unchanged, so this does no harm.
+- The sentence-splitting rule is the regex that tr-agent refined in real use in V2 (no split after the abbreviations `Fig.`, `Dr.`, `vs.`, after ordinals like `1.`, or after `Chapter 3.`),
+  plus two additions (Nature run, 2026-12-03): no split after initials (`A. Smith`) (one sentence of the acknowledgments had been split into 6
+  units), and no split inside parentheses before they close (one parenthetical had spanned two units, so the opening and closing parentheses ended up in different translations). If you change the rules,
+  run `selftest` and the round-trip again. A changed rule changes unit ids, so bring it into a run in progress only through `carry` (§9 step 5).
+  Fixed (2026-12-03, two arXiv papers): the abbreviation rule had never worked at all. The check runs at the position after the period, but the abbreviations were written without the period, so
+  only cases followed by a number, like `Fig. 3`, happened not to be split (there is never a split before a number anyway), and `App. B` was split into two units. A period was added to each abbreviation,
+  and `App.` `Sec.` `Figs.` `Eqs.` `Thm.` were added. Examples followed by an uppercase letter (`vs. Baseline`, `Dr. Smith`, `App. B of`) were added to `selftest`.
+
+## 4. Glossary
+
+**Output**: `glossary.json` = `{English term: Korean rendering}`. Both translation and review receive it.
+
+```bash
+python3 -I $T keyword-batches units.json --out-dir terms --template $TPL/keyword.txt   # asks once per 20,000-character window
+#   send terms/k0001.prompt.txt to the model and write the answer (a JSON array) to terms/k0001.out.json
+python3 -I $T keyword-merge terms --out terms.json [--seed index_terms.json]
+python3 -I $T kwic units.json terms.json --out kwic.json          # collects usage examples and drops terms that are not in the body
+python3 -I $T glossary-batches kwic.json --out-dir terms --template $TPL/glossary.txt   # 25 at a time
+#   terms/t0001.prompt.txt -> terms/t0001.out.json ({term: {ko, polysemy}})
+python3 -I $T glossary-merge terms --out glossary.json
+```
+
+- **Extract from the whole document** (E16). Sampling only the beginning, middle and end leaves gaps, and missing just three entries from the glossary lowered compliance by 15.9 percentage points (E14).
+- **If the book has an index at the back, use it as the seed** (`--seed`). Turn the index entries into a JSON array and pass it in. Do not translate the index separately (E16).
+- **Choose one rendering after looking at the usage examples.** For each term, show three contexts from the document (110 characters on each side). When terms were asked one at a time without context, the entries came out inconsistent with each other.
+- **Do not ask about terms that are not in the body** (`kwic` drops them). Not asking keeps the model from labeling them "polysemous" without evidence.
+- **Drop polysemous words from the glossary** (`polysemy: true`). A mechanism that picked the sense sentence by sentence gave no benefit (E39).
+- **Ask 25 at a time.** When all 252 were asked at once, prose came back instead of a mapping table (E16). `glossary-merge` counts polysemous words, empty answers, renderings
+  longer than 20 characters (usually an explanation came back instead) and terms that were never asked. **Tell the user the number of entries, and stop if there are none.**
+- **Renderings the user gives always win.** Write them over `glossary.json` and record them in `run.md`.
+- **No forced substitution.** Replacing strings after translation is done only for product names, abbreviations and code identifiers, never for common nouns
+  (it breaks Korean particles, E17). Give the glossary only as reference material in the translation prompt.
+- **Term matching rules**: strip only plural inflection, on both the term and the body (`layers` = `layer`, `matrices` = `matrix`), and match on word boundaries.
+  Do not strip derivations (`encoder` and `encoding` are different terms). Each batch carries only the terms that appear in that batch (`batches --glossary`).
+  Numbers count as words too (`GPT-2` differs from `GPT-4` -- tr-agent's rule dropped numbers, which made the two the same). Plurals of uppercase abbreviations (`APIs`) are
+  stripped. Plurals ending in as/ases, such as `personas` and `biases`, cannot be stripped -- when `kwic` reports such a term as missing from the body, check the source.
+
+## 5. Translation
+
+```bash
+python3 -I $T batches units.json --out-dir batches --glossary glossary.json --template $TPL/translate.txt
+#   send batches/b0001.prompt.txt to the translation model and write the answer, as it is, to batches/b0001.out.json
+python3 -I $T merge units.json batches --out translated.json
+python3 -I $T batches translated.json --out-dir batches --glossary glossary.json --template $TPL/translate.txt  # missing units only
+python3 -I $T merge translated.json batches --out translated.json
+```
+
+- **Take only `{id: translation}` from the model** (E7, E9). We reattach the source, heading markers and list markers ourselves. Write the answer untouched
+  to `.out.json` -- even if text or code fences come before or after it, `merge` extracts it.
+- **Batch size**: the default is 3,200 source characters (about 800 tokens). Paragraphs, list items and table rows are grouped without being split. Values for small local models
+  are not included in this repo. For the session model (Claude) there is no measured value -- if you make batches large, watch whether missing units and unrequested keys increase.
+- **What `merge` shows**: missing units, unrequested keys (with the actual keys and values), unreadable outputs, placeholders that did not come back, and empty values (E8, E13).
+  Group only the missing units into the next round (`g02_...`). Send the same input again unchanged only after a transport failure (E25).
+- **Safe to run repeatedly**: for each unit, `merge` uses only the answer from the batch that asked about it last; it does not overwrite units that are already filled, and it does not fill again
+  from a batch it has already used once. So a unit emptied by a review rejection is filled only after a batch for a new round (a `g0N_...` made by `batches`) exists.
+  A batch that asked about a source different from the current one is not used for that unit and is counted as `stale` (if you re-segment and keep the old `batches/`, the ids point at different
+  sentences -- the same holds for `apply-review`).
+- **Do not include the table of contents, summaries or abstracts** (E15). Review comments go, as `reference-feedback`, only into the re-translation of rejected units.
+- **Temperature**: for translation, the model vendor's recommended value; for verdicts and correction, 0 (E36).
+- **When splitting work across subagents**: give them only the batch file path and `templates/translate.txt`. Take the results as `.out.json` files, and do not copy out
+  translations that come back as text. Do not dispatch more than five at once.
+
+## 6. Review
+
+```bash
+python3 -I $T review-batches translated.json --out-dir review --glossary glossary.json --template $TPL/review.txt
+#   send review/r0001.prompt.txt to the review model and write the answer to review/r0001.out.json
+python3 -I $T apply-review translated.json review --out translated.json
+python3 -I $T batches translated.json --out-dir batches --glossary glossary.json --template $TPL/translate.txt
+#   rejected units are grouped as g0N_..., units that reached the reject limit as g0N_x.... Have the review model translate the _x batches
+python3 -I $T merge translated.json batches --out translated.json
+#   then review-batches -> apply-review again. Only newly translated units go to review
+```
+
+- **The reviewer is a different model from the translator** (chosen). If the session model is the only one, use a fresh subagent whose only job is comparing against the source, and note in the
+  final report that independence is weak. In that case the deterministic checks (§9) carry more of the load.
+- **Input**: source and translation side by side (`{id: {en, ko}}`), the glossary entries that appear in that batch, and the style guidance. The style guidance in `units.json` goes into the translation template and
+  the review template as the same text -- once it was written differently in the two places, and reviewer translations came out in polite style (`합니다`체) (E23).
+- **Verdicts**: `APPROVED` · `PATCH` (a typo, a single term -- fix only that sentence through `patches`) · `REJECT` (the meaning is wrong or missing -- the batch is
+  translated again). A rejection with a score of 4 or higher is not accepted; turn it into an approval and report it (E21 -- in tr-agent this rule never went beyond design).
+- **Reject limit 2**: if a re-translated unit is rejected again, it is marked `rescue` and grouped into an `_x` batch in the next round. The review model
+  translates that batch itself, and the final report lists those units as "reviewer translations" (E22).
+- **If the cause is the source** (`cause: source`), open that passage in the conversion result before re-translating. A broken source breaks in the same place no matter how many
+  times it is translated again (E1). If the source can be fixed, fix `source.md`, redo everything from segmentation, and carry the rest of the translations over with `carry`
+  (§9 step 5).
+- **What review cannot see**: review let through almost every lost sentence-final punctuation mark and almost every pair misalignment where a neighboring unit's translation came in (E18). The deterministic
+  checks in §9 catch these. When the review input is large, the reviewer misses defects (E32) -- values for small local models are not included in this repo.
+- **If a review response cannot be read**, that batch stays unreviewed and the next `review-batches` groups it again. Count how many.
+
+## 7. Post-processing
+
+```bash
+python3 -I $T style-batches translated.json --out-dir style --template $TPL/style.txt   # optional: when polite style is mixed in
+python3 -I $T style-merge translated.json style --out translated.json
+python3 -I $T fixpunct translated.json --out translated.json                           # always, and last
+```
+
+- **Style correction is optional.** `check` counts the sentences in polite style. If they are mixed in, correct 10 sentences at a time, at temperature 0, with reasoning off (E23). tr-agent
+  sent all the prose in scope; here only the sentences that end in polite style are sent -- this removes the chance of damaging sentences that are already right, and it has not been measured.
+  Lines whose number does not match, empty lines and lines that lost a placeholder are not applied; the original sentence stays.
+- **Do not change sentence endings with string rules** (`합니다` -> `한다`, polite to plain). With adjectives this produces ungrammatical sentences (175 of 661, E23).
+- **Sentence-final punctuation comes last** (E19). If the source ends with `.?!` and the translation ends without terminal punctuation, append the source's mark.
+  Leave empty translations alone. Headings get one only when the source ends with punctuation (headings that end in a question mark). Run it again after style correction.
+
+## 8. Assembly
+
+```bash
+python3 -I $T check translated.json --glossary glossary.json --json check.json
+python3 -I $T assemble translated.json --out out/<document>.ko.md
+```
+
+- The skeleton (heading markers, list markers, table separators, blank lines) stays as in the source, and the untranslated blocks are put back in place (E38).
+- A unit without a translation gets the source text, and the list of such units is printed -- never fill silently (E8). That list goes into the final report.
+- Sentences within a paragraph are joined with a single space. Hard line breaks in the source are lost.
+- For a document that keeps its figures as separate files, check that the number of links equals the number of figure files (E38).
+
+## 9. Inspection -- what to do after "checks passed"
+
+**What `check` counts** (all of it only counts, without interpreting the source -- E20)
+
+| Level | Check | Meaning |
+|---|---|---|
+| error | missing, empty | the translation is missing or empty |
+| error | untranslated | prose whose translation is identical to the source (code and identifier lines are excluded, because for them identical is correct) |
+| error | punct-lost | the source ends as a sentence but the translation ends without punctuation -> `fixpunct` |
+| error | tag-intrusion, control-intrusion | an HTML tag or a model control token that is not in the source appears in the translation (threshold 0, E33) |
+| error | placeholder-left, id-leak | a placeholder is left over, or the translation contains another unit's id (suspected pair misalignment) |
+| suspect | length-ratio-high | when the source is 20 characters or more and ends as a sentence, translation / source > 1.5 -- content not in the source may have been added (E33) |
+| watch | length-ratio-low | under the same conditions, < 0.15 -- something may be missing. Korean translations are naturally shorter (overall median 0.51), so this is a weak signal |
+| watch | number, url, inline-code, no-hangul | a number, URL or code fragment from the source is not in the translation. The thresholds of these checks were never measured |
+| document | glossary compliance, number of polite-style sentences, reviewer translations, unreviewed units | |
+
+- Run on 6,640 real translation pairs from tr-agent, these checks found 0 violations of length ratio, tags and control tokens (E33), and the watch-level number check flagged 45 (0.7%),
+  among them a genuine mistranslation where `Listing 4. 6` had been rendered as a figure number. The 14 `untranslated` hits mix text that is right to leave as it is, such as a publisher's address, with
+  table-of-contents lines that were never translated. Do not throw the watch items away; skim them.
+
+**What a person does** -- the job is not finished until this is done (E26)
+1. Read one screen each from the beginning, middle and end of the final document. Look for paragraphs left in English, sentence fragments, odd headings (`# The M`), broken tables, code collapsed
+   into one line, and empty figure links.
+2. Compare every `check` error and suspect, and a skim of the watch items, against the source.
+3. For each defect, trace back through the intermediate outputs to establish **which stage it came from**: `out` -> `history` in `translated.json` ->
+   `batches/*.out.json` -> `units.json` -> `source.md` -> `convert/`. Do not guess from the final output alone.
+4. If the machine can be made to catch the same defect next time, turn it into a check (in this skill, add it to `check_pair` in `tr_tool.py` and add a planted
+   defect to `selftest`).
+5. Rerun only the suspected stage. If conversion is the cause, start again from conversion; if translation is the cause, redo only that unit (in `translated.json`, empty its `ko`
+   and set `reviewed` to false, then run `batches`).
+   **If only a term is wrong, do not re-translate.** Add the term to the glossary, set only that unit's `reviewed` back to false, and send it to `review-batches`.
+   The reviewer fixes the places that differ from the glossary with PATCH. In Nature run-002, the two units where `turn-taking` had been rendered inconsistently were emptied and re-translated; the term came out right, but in one sentence
+   a description of a step (first, embed an LLM in a ... system) turned into a description of a state (first, the LLM is inside a ... system). In run-003
+   the same units went through this path instead, and the reviewer (Sonnet) PATCHed only the term in both sentences, leaving the rest character for character.
+   **When you fix the source and re-segment**, create a new run directory and carry the old translations over, matched by source:
+   ```bash
+   python3 -I $T segment source.md --out units.json
+   python3 -I $T carry ../run-001/translated.json units.json --out translated.json
+   python3 -I $T batches translated.json --out-dir batches --glossary glossary.json --template $TPL/translate.txt   # empty units only
+   ```
+   `carry` moves translations and review status between units whose source (unmasked) is identical, and leaves empty only the units whose source changed or that are new. Check whether
+   the old units it reports as unused are intended changes. After that, follow §5 and §6 as they are (carried units do not go to review again). If a change in the segmentation rules merged
+   several old units into one new unit, the old translations are joined with spaces and carried over.
+   In the Nature run-002, after the author affiliations were put back and the segmentation rules changed, the first version of `carry` carried over 253 of 259 units and sent 6 to
+   new translation. 4 of those were merges of old fragments, and when they were translated separately without context, one sentence came out inconsistent with its surroundings (it rendered a quoted phrase
+   differently from the rest of Box 2). After `carry` was fixed to join the fragments when carrying them, the same input carried over 257 and left only 2 new units (the author line and
+   affiliations, which really were new). Doing the same without `carry`, with the old `batches/`, would make 120 ids point at different sentences (now `merge` blocks this
+   as stale).
+
+**Final report** (also keep it in `report.md`)
+- Number of units and number translated; units carried over in the source language (with the list, if any)
+- Review: number of batches, patches and rejections; the list of reviewer translations; units that did not get reviewed; whether the reviewer was the same model as the translator
+- Checks: counts of error, suspect and watch with representative cases; glossary compliance rate; number of polite-style sentences remaining
+- What you found by reading, with its stage of origin; what you fixed and what you could not
+- Output paths and the conditions recorded in `run.md`

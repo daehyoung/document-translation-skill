@@ -1,0 +1,184 @@
+---
+name: document-translation
+description: >-
+  Use when translating one whole English document (PDF, markdown or text -- tens to hundreds of pages) into Korean,
+  or when checking a translation that has already been done.
+  Splits the document into translation units with ids, builds the glossary from the whole document, takes only {id: translation} from the model,
+  checks omissions and format defects with code, and at the end opens the outputs and traces each defect back to its stage of origin.
+  Requests such as "translate this PDF into Korean", "translate this book", "translate the whole document", "check this translation" or "why does this translation look wrong" are the signal.
+  Not for a few sentences or a short translation in conversation. The rules do not fit if the source is not English (see "Language assumption" below).
+---
+
+# document-translation -- translating a large document into Korean
+
+> **Status: draft v0.1 (2026-12-02).** Only the **translation method** was extracted from the issue records and task records
+> (2026-04 – 2026-10) of tr-agent (a PDF translation system the author built for 300–400-page books). It does not need tr-agent. **Only one document has been translated end to end**: a 6-page Nature paper
+> (2026-12-03, translated with Claude subagents, reviewed with a different Claude model). The conversion defects and tool defects found over three runs (run-001 to run-003)
+> were fixed in the tool and in these documents. There were no actual rejections, so re-translation after a rejection, reviewer translation and style correction have not run on a real model. It has not yet been run on a book of hundreds of pages or on a scanned PDF.
+> `scripts/tr_tool.py` has been checked for these: it catches deliberately planted defects (`selftest`); two real markdown files lose not a single character when segmented and joined back (round-trip);
+> on 6,640 real translation pairs from tr-agent it gives the same verdicts as tr-agent's TS checker; and every command runs end to end with fake translations.
+> The prompt templates were run with Claude subagents on trial batches (1 translation batch of 28 units, 4 review batches -- including planted typos and mistranslations) and on three runs of the Nature paper (13 translation batches,
+> 21 review batches, both term templates) ([references/prompts.md](references/prompts.md)).
+> The source and the numbers for each lesson are in [references/evidence.md](references/evidence.md).
+> If a step feels awkward or turns out wrong while you use it, tell the user and fix this document first.
+
+## When to use
+
+- **Use**: when translating a whole document and delivering it as a file. When checking a translation that already exists (use only segmentation and the checks).
+- **Do not use**: for a few sentences or a short translation in conversation. Just translate those.
+- **Language assumption**: the source is English and the target is Korean. Sentence splitting, sentence-final punctuation and word-base (plural-stripping) rules all assume English, so
+  with a source in another language the results only get worse, with no error (evidence E31). If the source is not English, say so and stop.
+
+## The pipeline as a human translation team
+
+The stages copy what a human translation team does. Each stage has a different person, and a later person cannot fix an earlier person's mistake.
+
+| Stage | Human counterpart | What it does | Output |
+|---|---|---|---|
+| 1 Conversion | the person who takes the book apart into loose pages | PDF -> markdown. Does not lose heading depth, lists, tables, code or figures | `convert/` |
+| 2 Clean-up | the proofreading assistant | Joins sentences broken across a page break, joins headings cut by a line break, removes running headers/footers, strips scan margins | `source.md` |
+| 3 Segmentation | the manuscript editor | Gives ids to translation units (sentences, headings, list items, table cells) and sets aside what is not translated (code, figures, formulas) | `units.json` |
+| 4 Glossary | the terminology researcher | Extracts terms from the whole document, collects usage examples and fixes one rendering per term | `glossary.json` |
+| 5 Translation | the translator | Sees only their own batch. Follows the glossary and returns only {id: translation} | `batches/*.out.json` |
+| 6 Review | the reviewer (a different person from the translator) | Compares with the source and decides between approve, patch and reject | `review/` |
+| 7 Post-processing | the copy editor | Makes the style uniform and restores lost sentence-final punctuation | `translated.json` |
+| 8 Assembly | the typesetter | Puts code, figures and tables back in place and makes one file | `out/` |
+| 9 Inspection | the inspector | Code checks, reading the outputs directly, finding the stage of origin of each defect | `report.md` |
+
+## What changed the results most -- in order of measured effect
+
+1. **If the source is broken, translation and review cannot fix it.** Review passed as "accurate" a chunk in which 82% was fragments from the scan margins, and
+   a chunk with broken OCR was rejected three times on the same source and then failed (E1, E2). Conversion defects (15 of 15 figures empty, all 934 code blocks
+   without line breaks, 38 lists dropped entirely) went through with all 8 verdicts green (E3). **Open the conversion result before translating.**
+2. **Silent failures are the most expensive.** Because of code that filled empty translations with the source, 24% of the final document was English, and there was not a single error (E8).
+   The review stage never ran once, yet the queue showed "completed 25" (E10). **Count what is missing and make it visible.**
+3. **The one thing that raised terminology consistency was the glossary.** Term compliance was 80.7% without a glossary and 96–99% with one, and leaving out
+   just 3 of 24 entries dropped it from 95.9% to 80.0%. A table of contents and a summary gave no gain (E14, E15).
+4. **Format defects are caught by code, not by LLM review.** The review model approved 25/25 with 41% of sentence-final punctuation lost, and also approved 4/4
+   cases of pair misalignment in which a neighbouring unit's translation had come in. A code rule restored 260 lost marks and brought it to 0/2,662 (E18, E19).
+5. **Join sentences broken across a page break before translating.** A model given a cut-off source filled the gap with text it made up from context (2.22 times the length).
+   Joining them with code at the conversion stage reduced the breaks from 230 to 34 (E6).
+
+## Rules to follow, and why
+
+Markers: **[measured]** the evidence includes a measurement · **[chosen]** a default chosen by the tr-agent author, so the user can change it ·
+**[designed only]** the records contain a design but no measurement. Only the rules that hold whatever the model is are kept here; values for
+small local models are not included in this repo.
+
+- **Give each translation unit an id, and take only `{id: translation}` from the model.** Structure such as the source text, heading depth and line prefixes is
+  attached again on our side. When the model was made to rewrite the source as well, in 4% of cases it overwrote the source field with the translation, and the longer output also increased failures. [measured] (E7, E9)
+- **Match the response against the ids.** Count missing ids, ids that were not asked for, and empty values. Gather only the missing ids and send them again. A coverage of 70% is
+  the threshold at which tr-agent retries, not an acceptable level -- the goal is all of it. [measured] (E8, E11)
+- **Take out what is not translated and put it back afterwards.** Code, figures, formulas and HTML blocks do not go down the translation path. Model
+  control tokens inside a sentence (such as `<|endoftext|>` and `[EOS]`) and `{{...}}` already present in the source are masked with placeholders and unmasked afterwards. Without masking,
+  translation of such chunks succeeded 19% of the time; with masking, 100% (99% restored). Escaping gave the same success but lost 14% of the identifiers. [measured] (E12)
+- **Build the glossary from the whole document, and choose one rendering by looking at usage examples.** Extracting from a sample misses terms, and the missing terms cost a lot.
+  For each term, collect about three usage examples from the document, show them, and have one rendering chosen (asking about terms one at a time without context made entries inconsistent with each other).
+  Do not ask about terms that never appear in the body text. Put in each batch only the terms that occur in that batch. [measured] (E14–E16)
+- **Force term replacement only for product names, abbreviations and code identifiers.** Doing it for common nouns breaks particles and gets polysemous words wrong. [designed only] (E17)
+- **Do not put a table of contents, a summary or an abstract in the translation prompt.** They gave no gain anywhere, and adding them without shrinking the batch raised sentence-final punctuation
+  loss from 6.7% to 17.6%. [measured] (E15)
+- **Review is done against the source, by a model different from the one that translated.** tr-agent used different
+  models for translation and review to avoid self-confirmation bias [chosen -- there is no record measuring the effect of this independence]. Give the review input the source and the translation side by side.
+- **Scale the review's response to the size of the problem.** For a one-character typo or a single term, fix only that sentence. Re-translate the batch only when the meaning is wrong
+  or missing. Do not reject for fluency alone. When a batch that had been given 5 points and rejected anyway was re-translated, only 6 of 21 sentences were left
+  [measured: the harm of re-translating a whole batch]. In tr-agent, the path that fixes only the sentence got only as far as a design [designed only] (E21)
+- **Put a cap on rejections.** If a re-translated batch is rejected again (two rejections), use the translation the reviewer made directly, and show it in the final report
+  as "reviewer translation". Otherwise one batch makes the whole document fail. [chosen -- the cap of 2 is the value in tr-agent's standard definition] (E22)
+- **When rejections repeat, look at the source first.** If review names the "source" as the cause, or the same batch keeps getting rejected, open the conversion result.
+  A broken source breaks in the same place however often it is re-translated. [measured] (E1, E2)
+- **Trust code checks before LLM review.** Checks that only count (missing ids, length ratio, sentence-final punctuation, tags and control tokens leaking in)
+  do not interpret the source, so the document's content cannot fool them. Checks that read and judge the source are swayed, together with it, by instructions planted in the document. [measured] (E18, E20)
+- **Restore sentence-final punctuation with code, at the end.** If the source ends in `.?!`, append that same mark from the source to the end of the translation (do not change `?` to `.`).
+  LLM style correction can delete it again, so do this after every LLM stage. The larger model lost more (translategemma-12b 0%, gpt-oss:20b 12%). [measured] (E19)
+- **The target style is the plain declarative style `-다`** by default [chosen]. If styles are mixed, run one LLM correction pass that takes a few sentences at a time and changes only the sentence-final endings.
+  Changing the endings with string rules produced ungrammatical sentences on adjectives (175 of 661). [measured] (E23)
+- **Treat failure as a range.** If part is missing, go to the end with the rest, but say "partially complete" and list the missing places. If everything is missing, stop that stage
+  as a failure. Neither discard anything silently nor throw away everything because of one item. [chosen] (E24)
+- **Ask again unchanged only after a transport failure.** On a timeout, a connection failure or a 5xx, wait a few seconds and ask again. Content failures such as a malformed answer or
+  missing lines come back the same when the same input is asked again at the same temperature -- change the conditions (a smaller batch, a different model) or ask only for what is missing. [measured] (E25)
+- **Do not delete intermediate outputs.** Write each run to a numbered directory, and keep the conditions of that run (model, batch size, prompt) with it.
+  Comparing runs is half of the analysis. Keep failed runs all the more. [chosen]
+- **"Checks passed" is not the end.** The checks look only at ratios and counts. When done, read the final document and the intermediate outputs yourself, trace each defect you find
+  back to the stage it came from and confirm it, and turn it into a check so that the machine catches it next time. A translation that passed all 8 verdicts contained OCR-garbage headings
+  (`# The M`, `# APPLYIN`), and it was a person who found them. [measured] (E3, E26)
+- **When you reach the conclusion "the model can't do it", suspect the measuring tools first.** All three verdicts that tr-agent closed as "model limitation" were wrong,
+  and most of its model-comparison conclusions were defects in the measuring tools (reasoning not turned off, so 20 times slower; a parser that discarded answers; a temperature copied from another model's settings). [measured] (E27)
+
+## Procedure
+
+The detailed rules, checks and pitfalls of each stage are in [references/stages.md](references/stages.md). Read it through before starting.
+Everything exchanged with the model is a file: when `tr_tool.py` writes a `*.prompt.txt`, send it to the model and write the answer, untouched,
+to the `*.out.json` of the same name. Then `*-merge` / `apply-review` match the answers and apply them.
+
+```bash
+T=<this skill folder>/scripts/tr_tool.py      TPL=<this skill folder>/templates
+```
+
+0. **Create the run directory.** `<document name>/run-NNN/` (ask the user where; if they say nothing, next to the source). As the first file, write in `run.md`
+   the source path, the date, the conversion tool, the translation model and the review model, the batch size and the target style. When something changes, add it there.
+1. **Conversion** (`stages.md` §1). What to convert with is in "Who does each stage" below. When done, **compare the character count of each page with the PDF text layer**
+   (empty pages, half-empty pages), and open samples of tables, figures, code, lists and heading depth. Show the result to the user and ask whether to go on to translation.
+2. **Clean-up** (`stages.md` §2). Join sentences broken across a page break, join cut headings (`segment` reports candidates), handle running headers/footers. After fixing, compare to make sure no characters other than whitespace have disappeared.
+3. **Segmentation**: `segment source.md --out units.json`, then join the source back with `assemble units.json --source-only` (round-trip) and check that it is the same apart from whitespace.
+4. **Glossary** (`stages.md` §4):
+   `keyword-batches` -> model -> `keyword-merge [--seed <index terms>]` -> `kwic` -> `glossary-batches` -> model -> `glossary-merge`.
+   After building it, state the number of entries, and stop if the glossary is empty (an empty glossary once went through three runs without anyone noticing).
+5. **Translation** (`stages.md` §5):
+   ```bash
+   python3 -I $T batches units.json --out-dir batches --glossary glossary.json --template $TPL/translate.txt
+   python3 -I $T merge units.json batches --out translated.json
+   python3 -I $T batches translated.json --out-dir batches --glossary glossary.json --template $TPL/translate.txt  # only the missing ones
+   python3 -I $T merge translated.json batches --out translated.json
+   ```
+   `merge` shows missing units, keys that were not asked for, placeholders that did not come back and outputs it could not read. Repeat until nothing is missing.
+6. **Review** (`stages.md` §6): `review-batches` -> review model -> `apply-review` -> rejected units go back to `batches` -> `merge` -> review again.
+   If a re-translated unit is rejected again, it is put in an `_x` batch, and the review model translates that batch (reviewer translation, listed in the report).
+7. **Post-processing**: if the polite style (`합니다`체) is mixed in, `style-batches` -> model -> `style-merge`. And always, at the very end, `fixpunct`.
+8. **Check and assembly**: `check translated.json --glossary glossary.json --json check.json`, `assemble translated.json --out out/<document>.ko.md`.
+9. **Inspection** (`stages.md` §9): read the final document at the beginning, the middle and the end, compare the places the checks flagged against the source, and write down the stage of origin of each defect.
+   If the source has to be fixed, segment again in a new run directory and carry the old translations over with `carry` (only units whose source changed go out for translation again).
+   Do not re-translate a unit in which only one term is wrong; add the term to the glossary and send the unit back to review only (`stages.md` §9, item 5).
+10. **Report**: see "What to report at the end" below.
+
+**When translating a large document inside the session**: all state is in files, so even after the context is compacted, `merge` tells you what is left.
+When handing batches to subagents, give them only the `.prompt.txt` path and have them write the answer to `.out.json`. Do not dispatch more than five subagents at once.
+`merge` checks the answers that subagents wrote in the same way.
+
+## Who does each stage (without tr-agent)
+
+| Stage | Use | If not available | Evidence |
+|---|---|---|---|
+| Conversion (digital PDF) | docling (`docling-serve` or the `docling` CLI). Get JSON and markdown together | `pdftotext -layout`, PyMuPDF. **This path was never measured in tr-agent** -- heading depth, tables and lists disappear, so open the result more carefully | E3, E4 |
+| Conversion (scanned) | Only when the user says it is a scan. Going through docling is tr-agent's direction, but the choice of OCR engine is **open** | tesseract (for Korean, `kor.traineddata`). Compare the result with the page images | E2, E5 |
+| Line breaks in code blocks | Read the code again from the PDF text layer using the converter's box coordinates | Mark it "needs comparison with the source" | E4 |
+| Segmentation, batching, merging, applying review, checks, assembly | `scripts/tr_tool.py` (Python 3.9+, standard library only) | -- | -- |
+| Translation | The session model (Claude) or a local model | -- | -- |
+| Review | A model **different** from the translating one | If only the same family is available, write that in the report and use a fresh subagent that only compares against the source | chosen |
+| Style correction | A small general-purpose model was enough (gemma4:e4b, temperature 0, reasoning off) | The session model | E23 |
+
+**There are no numbers for translating with the session model.** The batch size (800 output tokens), the review input size and the prompt wording were all measured
+on small local models. With the session model, keep only the contract (ids in, `{id: translation}` out, placeholders unchanged, glossary followed), and start the batches at `--budget 3200`
+(about 3,200 source characters) and adjust them as you see the results. If you change it, write it in `run.md`.
+
+## Working with the user
+
+- **Ask before starting** (do not ask about what the user has already said): the source file; **whether it is scanned or digital** (the user decides -- automatic
+  detection by looking inside the PDF misread a compressed digital book as a scan, E5); the scope (all / some chapters / sections to leave in the original, such as the bibliography and the index); the target style (default `-다`); any existing
+  glossary or renderings that must be kept; whether to keep the book title and proper nouns in the original; the model that translates and the model that reviews; where the outputs go.
+  Write the answers in `run.md`. Decisions that the translator and the reviewer both need to know, such as style and proper nouns, go into `segment --style-guide "..."` --
+  it is stored in `units.json` and goes into the translation template and the review template as the same sentence (it was once written separately in two places and the two disagreed, E23).
+  A translator who sees only one batch cannot follow a document-wide rule such as "give the original term alongside only the first time" -- handle such rules with the glossary.
+- **Stop once when conversion is done.** Show the per-page check and the sample results, and ask whether to go on to translation. If the contamination is heavy, translating it is pointless.
+- **What to report at the end**: the number of units and how many were translated; what is missing (units that carry the source as is); batches the reviewer translated directly; the check results (counts of `error`, `suspect`
+  and `watch` findings, with representative cases); the term compliance rate; style mixing; what you found by reading the output yourself and its stage of origin; the output paths. Do not report only "checks passed".
+
+## Reference files
+
+| File | When to read it |
+|---|---|
+| [references/stages.md](references/stages.md) | Read it through before starting. Per stage: input, what it does, rules, checks, pitfalls |
+| [references/prompts.md](references/prompts.md) | Where the templates in `templates/` came from, what was changed, and which model they were measured on. Before changing a template |
+| [references/evidence.md](references/evidence.md) | The evidence for the rules (E numbers), the numbers and their conditions, source documents, places where sources disagree |
+| `templates/*.txt` | Prompt templates for translation, review, term candidates, renderings and style correction. Passed with `--template` |
+| `scripts/tr_tool.py` | Everything the model does not do. `python3 -I tr_tool.py --help` lists the commands, and `selftest` tests whether it catches planted defects |
