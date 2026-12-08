@@ -59,3 +59,7 @@ python3 -I scripts/tr_tool.py selftest    # checks that the built-in checks catc
 ## Background
 
 The author's blog (in Korean) has a series on why a skill like this is "a program written in words": [daehyoung.github.io/blog](https://daehyoung.github.io/blog/).
+
+## License
+
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). You may share and adapt this skill for non-commercial purposes with attribution. The full text is in `LICENSE`.
