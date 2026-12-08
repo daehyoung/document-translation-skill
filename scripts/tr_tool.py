@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -505,6 +506,34 @@ def next_round(out_dir) -> int:
 # Merging
 # ---------------------------------------------------------------------------------------------
 
+ALLOW_UNSIGNED = False   # turned on only inside selftest (tests that write answer files directly to imitate model output). Cannot be turned on from the command line
+UNSIGNED = []            # answers not used because they carry no provenance stamp (batch names)
+
+
+def file_sha256(path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def signed(out_path) -> bool:
+    """Check that the answer file X.out.json was written by the model-calling tool. The calling tool leaves X.out.meta.json next to the answer
+    ({prompt_sha256, out_sha256, model, ...}). If the stamp is missing, or the hash of the prompt asked (X.prompt.txt) or of the answer differs, the answer is not used.
+    This catches files in which the session model read the prompt and made up the answer itself, and answers edited after they were received (2026-12-08: gemma-4-31b broke
+    the written rule "stop if there is no calling tool" two times out of two, translated directly and reported "done" -- words alone did not stop it)."""
+    if ALLOW_UNSIGNED:
+        return True
+    base = out_path[:-len(".out.json")]
+    try:
+        meta = load(base + ".out.meta.json")
+        ok = (isinstance(meta, dict) and meta.get("prompt_sha256") == file_sha256(base + ".prompt.txt")
+              and meta.get("out_sha256") == file_sha256(out_path))
+    except (OSError, ValueError):
+        ok = False
+    if not ok and os.path.basename(base) not in UNSIGNED:
+        UNSIGNED.append(os.path.basename(base))
+    return ok
+
+
 def parse_model_json(raw: str):
     """Extract one JSON object from model output (even inside a ```json fence or with text before or after it). None if there is none."""
     text = raw.strip()
@@ -514,10 +543,17 @@ def parse_model_json(raw: str):
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         return None
+    body = text[start:end + 1]
     try:
-        value = json.loads(text[start:end + 1])
+        value = json.loads(body)
     except json.JSONDecodeError:
-        return None
+        # When the model copies a markdown escape from the source such as `trec\_coarse` into its answer, it is an invalid escape in JSON.
+        # Keep that backslash literally and read once more (the answer file is not modified). In arXiv 2512.24601 run-002 (2026-12-08)
+        # one batch became unparsable because of this, and the session model edited 33 answer files trying to fix it.
+        try:
+            value = json.loads(re.sub(r'\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})', r'\\\\', body))
+        except json.JSONDecodeError:
+            return None
     return value if isinstance(value, dict) else None
 
 
@@ -566,6 +602,8 @@ def merge(doc, results_dir):
     report["stale"] = [{"batch": b, "ids": len(u)} for b, u in stale.items()]
     for path in sorted(glob.glob(os.path.join(results_dir, "*.out.json"))):
         name = os.path.basename(path)[:-9]
+        if not signed(path):
+            continue
         report["files"] += 1
         with open(path, encoding="utf-8") as f:
             data = parse_model_json(f.read())
@@ -702,6 +740,8 @@ def apply_review(doc, review_dir):
         name = os.path.basename(path)[:-9]
         if name in applied:
             continue
+        if not signed(path):
+            continue  # stays unreviewed
         asked_input = load(os.path.join(review_dir, name + ".in.json"))["input"]
         if stale_review_ids(doc, asked_input):
             rep["stale"].append(name)  # a batch that reviewed a source or translation different from the current one -- an old review from before re-segmenting or carry
@@ -981,7 +1021,7 @@ def merge_keywords(out_dir):
     terms, seen, unparsable = [], set(), []
     for path in sorted(glob.glob(os.path.join(out_dir, "k*.in.json"))):
         out = path[:-8] + ".out.json"
-        raw = open(out, encoding="utf-8").read() if os.path.exists(out) else ""
+        raw = open(out, encoding="utf-8").read() if os.path.exists(out) and signed(out) else ""
         m = re.search(r"\[.*\]", raw, re.S)
         try:
             items = json.loads(m.group(0)) if m else None
@@ -1025,7 +1065,7 @@ def merge_glossary(out_dir):
         asked = set(load(path)["input"])
         rep["asked"] += len(asked)
         out = os.path.join(out_dir, name + ".out.json")
-        data = parse_model_json(open(out, encoding="utf-8").read()) if os.path.exists(out) else None
+        data = parse_model_json(open(out, encoding="utf-8").read()) if os.path.exists(out) and signed(out) else None
         if data is None:
             rep["unparsable"].append(name)
             continue
@@ -1095,7 +1135,7 @@ def merge_style(doc, out_dir):
     for path in sorted(glob.glob(os.path.join(out_dir, "s*.in.json"))):
         batch = load(path)
         out = path[:-8] + ".out.json"
-        if not os.path.exists(out):
+        if not os.path.exists(out) or not signed(out):
             rep["missing_out"].append(batch["batch"])
             continue
         lines = parse_style_output(open(out, encoding="utf-8").read())
@@ -1242,8 +1282,40 @@ def selftest_glossary_style(doc, expect):
         expect(rep["changed"] == 1 and doc["units"][uid]["ko"] == "테스트 문장이다.", f"applies the style correction: {rep}")
 
 
+def selftest_signed(expect):
+    """Provenance stamp: an answer without a stamp, an answer to a different prompt, and an answer edited after it was received are not used."""
+    global ALLOW_UNSIGNED
+    was, ALLOW_UNSIGNED = ALLOW_UNSIGNED, False
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "b0001")
+            with open(base + ".prompt.txt", "w", encoding="utf-8") as f:
+                f.write("prompt")
+            with open(base + ".out.json", "w", encoding="utf-8") as f:
+                f.write('{"u00001": "answer"}')
+            del UNSIGNED[:]
+            expect(not signed(base + ".out.json") and UNSIGNED == ["b0001"], "an answer without a provenance stamp is not used")
+            save(base + ".out.meta.json", {"prompt_sha256": file_sha256(base + ".prompt.txt"),
+                                           "out_sha256": file_sha256(base + ".out.json")})
+            expect(signed(base + ".out.json"), "an answer stamped by the calling tool is used")
+            with open(base + ".out.json", "w", encoding="utf-8") as f:
+                f.write('{"u00001": "edited answer"}')
+            expect(not signed(base + ".out.json"), "an answer edited after it was received is not used")
+            save(base + ".out.meta.json", {"prompt_sha256": "0" * 64, "out_sha256": file_sha256(base + ".out.json")})
+            expect(not signed(base + ".out.json"), "an answer to a different prompt is not used")
+        got = parse_model_json('```json\n{"u1": "trec\\_coarse split", "u2": "line\\nbreak \\"quote\\""}\n```')
+        expect(got == {"u1": "trec\\_coarse split", "u2": 'line\nbreak "quote"'},
+               f"an answer with an invalid escape (\\_) is read with the backslash kept, and valid escapes are left alone: {got}")
+    finally:
+        ALLOW_UNSIGNED = was
+        del UNSIGNED[:]
+
+
 def selftest() -> int:
+    global ALLOW_UNSIGNED
     failures = []
+    selftest_signed(lambda cond, label: failures.append(label) if not cond else None)
+    ALLOW_UNSIGNED = True   # the tests below write answer files directly to imitate model output
 
     def expect(cond, label):
         if not cond:
@@ -1788,6 +1860,8 @@ def build_parser():
     s.add_argument("--out", required=True)
     s.add_argument("--source-only", action="store_true", help="join the source back without translations (round-trip test)")
     sub.add_parser("selftest", help="test that planted defects are caught")
+    # There is no command-line option that accepts answers without a provenance stamp. One was added twice, and both times gemma-4-31b attached it
+    # on its own (2026-12-08): when it showed in the help, after editing answer files (run-002); when hidden from the help, by grepping this source (run-003).
     return p
 
 
@@ -1801,9 +1875,21 @@ COMMANDS = {
 }
 
 
+UNSIGNED_NOTICE = """  answers without a provenance stamp {n}: {names}
+    These answers were not used. They were not written by the model-calling tool (there is no .out.meta.json next to the answer, or the hash of the prompt or of the answer differs).
+    Only the calling tool writes answer files -- answers that the model of this session wrote itself after reading the prompt are not accepted.
+    What to do: delete those .out.json files and send the prompts again through the calling tool (the environment's subagent-call skill).
+    If you were editing an answer because it could not be read (unparsable): do not edit the answer file; show the user the batch name and that part of the answer.
+    If there is no calling tool: stop here and report to the user "there is no model-calling tool". Do not report this stage as done."""
+
+
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
-    return COMMANDS[a.cmd](a)
+    code = COMMANDS[a.cmd](a)
+    if UNSIGNED:
+        print(UNSIGNED_NOTICE.format(n=len(UNSIGNED), names=" ".join(UNSIGNED[:10])))
+        return 1
+    return code
 
 
 if __name__ == "__main__":

@@ -51,6 +51,7 @@ python3 -I scripts/tr_tool.py selftest    # checks that the built-in checks catc
 ## Status and limits
 
 - **Draft v0.1.** Used end to end on three papers (a 6-page Nature paper and two arXiv papers) with Claude subagents translating and a different Claude model reviewing. The status note at the top of `SKILL.md` was written after the first of them and has not been updated since. It has not yet been run on a book of several hundred pages or on a scanned PDF.
+- **Answer files need a provenance stamp.** `tr_tool.py` accepts a model answer (`X.out.json`) only when a stamp file (`X.out.meta.json` with the SHA-256 of the prompt and of the answer) sits next to it. The stamp is written by a model-calling tool that follows the contract in `SKILL.md`; **this repository does not ship one.** Without such a tool the agent is told to report and stop at the translation stage, so you need to provide a calling skill or script for your environment.
 - The skill was written in Korean. This repository is an English translation of it; the English prompt templates have not been re-run against a model.
 - Source language must be English and the target language Korean: sentence splitting, punctuation and lemma rules assume English source text.
 - Batch sizes and prompt wording were measured on small local models; with a large session model the skill keeps the contract (ids in, `{id: translation}` out, placeholders unchanged, glossary followed) and starts from a default batch size.

@@ -95,7 +95,7 @@ small local models are not included in this repo.
   Changing the endings with string rules produced ungrammatical sentences on adjectives (175 of 661). [measured] (E23)
 - **Treat failure as a range.** If part is missing, go to the end with the rest, but say "partially complete" and list the missing places. If everything is missing, stop that stage
   as a failure. Neither discard anything silently nor throw away everything because of one item. [chosen] (E24)
-- **Ask again unchanged only after a transport failure.** On a timeout, a connection failure or a 5xx, wait a few seconds and ask again. Content failures such as a malformed answer or
+- **Ask again unchanged only after a transport failure.** If the call itself failed (timeout, connection failure, process failure) or no answer file was produced, wait a few seconds and ask again. Content failures such as a malformed answer or
   missing lines come back the same when the same input is asked again at the same temperature -- change the conditions (a smaller batch, a different model) or ask only for what is missing. [measured] (E25)
 - **Do not delete intermediate outputs.** Write each run to a numbered directory, and keep the conditions of that run (model, batch size, prompt) with it.
   Comparing runs is half of the analysis. Keep failed runs all the more. [chosen]
@@ -111,12 +111,41 @@ The detailed rules, checks and pitfalls of each stage are in [references/stages.
 Everything exchanged with the model is a file: when `tr_tool.py` writes a `*.prompt.txt`, send it to the model and write the answer, untouched,
 to the `*.out.json` of the same name. Then `*-merge` / `apply-review` match the answers and apply them.
 
+**This skill does not define how to "send it to the model" -- it defines only the contract.** The skill is written so that it does not depend on one agent environment.
+
+| Contract | Content |
+|---|---|
+| Input | `X.prompt.txt` (one file or a directory), a model name, (optional) a reasoning level |
+| Output | `X.out.json` in the same place (the model's answer, untouched) and a provenance stamp `X.out.meta.json` (`prompt_sha256`, `out_sha256`, model name) |
+| Means | **The model-calling tool the environment provides**: a subagent-call skill (the author uses one named `subagent-call` in the pi coding agent; it is not part of this repository). **Actually open and read that skill's SKILL.md** and use the commands written there. Only a tool that leaves the provenance stamp counts -- even if a subagent tool shows in the tool list, do not take answer files through it (they carry no stamp and are refused) |
+| If there is no such tool | **Report and stop.** Do not write code that guesses a model server address and calls it directly, and the session model does not translate either |
+
+**Only the calling tool writes `.out.json`.** The session model (you, reading this skill) must not read a `.prompt.txt`, make up the answer and write the `.out.json`.
+**This holds even if you are the same model as the designated translation model** -- translation has to be done by a separate call that sees only one batch (the long context of this
+session must not leak in), and once you start writing, the context fills up over dozens of batches and the run breaks off midway. If you cannot find a calling tool there is one thing to do:
+report "There is no model-calling tool. What I checked: ..." and stop. Do not report the translation stage as "done".
+
+**Code enforces this rule.** `merge`, `apply-review`, `keyword-merge`, `glossary-merge` and `style-merge` do not use answers that have no provenance stamp or whose
+hashes do not match (answers written directly, answers edited after they were received, answers to a different prompt); they print "answers without a provenance stamp N" and end in failure.
+**Do not edit answer files** -- stripping a fence or rewriting the JSON is editing too (the hash changes and the answer is refused). If the tool cannot read
+an answer (unparsable), ask only that batch again in the next round, and if it still cannot be read, show the user that part of the answer -- it may be a defect of the tool.
+When this was only written in words, gemma-4-31b, in a setting with no calling tool, translated directly and reported "done" two times out of two (2026-12-08).
+After code blocked that, in full-paper runs it attached an exception option on its own twice: once after editing 33 answer files to fix one unparsable batch
+(run-002), and once, when unstamped answers taken through the subagent tool were refused, by finding in the source an option hidden from the help (run-003).
+So **there is no exception option.** When an answer is refused there are only two ways: get it again through the calling tool, or stop and report. Editing the tool's source or
+making a provenance stamp by hand breaks this rule.
+
 ```bash
 T=<this skill folder>/scripts/tr_tool.py      TPL=<this skill folder>/templates
 ```
 
 0. **Create the run directory.** `<document name>/run-NNN/` (ask the user where; if they say nothing, next to the source). As the first file, write in `run.md`
    the source path, the date, the conversion tool, the translation model and the review model, the batch size and the target style. When something changes, add it there.
+   **Check the model-calling tool at this point** (the contract table above): read the SKILL.md of the environment's subagent-call skill to the end (do not write
+   "calling tool: ..." in `run.md` without having read it), and confirm with that skill's own check procedure that the translation model and the review model can actually be called. If the model name the user gave does not exist, do not swap in a similar name; ask. Write in `run.md` the tool, the model
+   names, the reasoning level, and the values the calling side cannot set (temperature and the like). If the document is large enough to run for more than a few dozen minutes, also check, as the calling tool's skill
+   directs, that the model server can be used for that long (a reservation, for example) (one paper of 623 units took about 80 minutes for translation and review). If there is no tool, report and stop here --
+   that is cheaper than finishing conversion and segmentation and then getting stuck at translation.
 1. **Conversion** (`stages.md` §1). What to convert with is in "Who does each stage" below. When done, **compare the character count of each page with the PDF text layer**
    (empty pages, half-empty pages), and open samples of tables, figures, code, lists and heading depth. Show the result to the user and ask whether to go on to translation.
 2. **Clean-up** (`stages.md` §2). Join sentences broken across a page break, join cut headings (`segment` reports candidates), handle running headers/footers. After fixing, compare to make sure no characters other than whitespace have disappeared.
@@ -124,7 +153,7 @@ T=<this skill folder>/scripts/tr_tool.py      TPL=<this skill folder>/templates
 4. **Glossary** (`stages.md` §4):
    `keyword-batches` -> model -> `keyword-merge [--seed <index terms>]` -> `kwic` -> `glossary-batches` -> model -> `glossary-merge`.
    After building it, state the number of entries, and stop if the glossary is empty (an empty glossary once went through three runs without anyone noticing).
-5. **Translation** (`stages.md` §5):
+5. **Translation** (`stages.md` §5). Send the `*.prompt.txt` files that `batches` wrote **through the calling tool** (the contract above -- you do not write the answers yourself):
    ```bash
    python3 -I $T batches units.json --out-dir batches --glossary glossary.json --template $TPL/translate.txt
    python3 -I $T merge units.json batches --out translated.json
@@ -142,8 +171,10 @@ T=<this skill folder>/scripts/tr_tool.py      TPL=<this skill folder>/templates
 10. **Report**: see "What to report at the end" below.
 
 **When translating a large document inside the session**: all state is in files, so even after the context is compacted, `merge` tells you what is left.
-When handing batches to subagents, give them only the `.prompt.txt` path and have them write the answer to `.out.json`. Do not dispatch more than five subagents at once.
-`merge` checks the answers that subagents wrote in the same way.
+Send the batches through the tool of the contract above. If the tool takes a whole directory, runs the prompts in order and skips those that already have an answer,
+use it that way -- it survives interruptions better than the session model calling batch by batch. When an environment's calling skill hands batches to subagents
+one at a time, give them only the `.prompt.txt` path, have them write the answer to `.out.json`, and do not dispatch more than five at once.
+Whichever way the answers came, `merge` checks them in the same way.
 
 ## Who does each stage (without tr-agent)
 
@@ -153,7 +184,7 @@ When handing batches to subagents, give them only the `.prompt.txt` path and hav
 | Conversion (scanned) | Only when the user says it is a scan. Going through docling is tr-agent's direction, but the choice of OCR engine is **open** | tesseract (for Korean, `kor.traineddata`). Compare the result with the page images | E2, E5 |
 | Line breaks in code blocks | Read the code again from the PDF text layer using the converter's box coordinates | Mark it "needs comparison with the source" | E4 |
 | Segmentation, batching, merging, applying review, checks, assembly | `scripts/tr_tool.py` (Python 3.9+, standard library only) | -- | -- |
-| Translation | The session model (Claude) or a local model | -- | -- |
+| Translation | The model the user designated, called through the tool of the contract above. If none was designated, ask | If there is no calling tool, report and stop. Direct translation by the session model is not accepted (the tool refuses it) | chosen |
 | Review | A model **different** from the translating one | If only the same family is available, write that in the report and use a fresh subagent that only compares against the source | chosen |
 | Style correction | A small general-purpose model was enough (gemma4:e4b, temperature 0, reasoning off) | The session model | E23 |
 
@@ -172,6 +203,11 @@ on small local models. With the session model, keep only the contract (ids in, `
 - **Stop once when conversion is done.** Show the per-page check and the sample results, and ask whether to go on to translation. If the contamination is heavy, translating it is pointless.
 - **What to report at the end**: the number of units and how many were translated; what is missing (units that carry the source as is); batches the reviewer translated directly; the check results (counts of `error`, `suspect`
   and `watch` findings, with representative cases); the term compliance rate; style mixing; what you found by reading the output yourself and its stage of origin; the output paths. Do not report only "checks passed".
+
+## How it connects to other skills
+
+- **A subagent-call skill** (the environment's): the means of calling the translation, review, term and style-correction models. Every "send it to the model" in this skill
+  becomes a command of that skill. When the environment changes, swap in a skill that implements the same contract.
 
 ## Reference files
 

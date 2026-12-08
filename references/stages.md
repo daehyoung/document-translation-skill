@@ -164,9 +164,18 @@ python3 -I $T merge translated.json batches --out translated.json
   A batch that asked about a source different from the current one is not used for that unit and is counted as `stale` (if you re-segment and keep the old `batches/`, the ids point at different
   sentences -- the same holds for `apply-review`).
 - **Do not include the table of contents, summaries or abstracts** (E15). Review comments go, as `reference-feedback`, only into the re-translation of rejected units.
-- **Temperature**: for translation, the model vendor's recommended value; for verdicts and correction, 0 (E36).
-- **When splitting work across subagents**: give them only the batch file path and `templates/translate.txt`. Take the results as `.out.json` files, and do not copy out
-  translations that come back as text. Do not dispatch more than five at once.
+- **Temperature**: for translation, the model vendor's recommended value; for verdicts and correction, 0 (E36). These were measured by calling the model directly. When the model is called through an agent, the calling
+  side may not be able to set the temperature (the calling tool's skill tells you) -- then write the actual value in the model definition in `run.md`, and watch whether verdicts
+  waver (the same batch judged differently from run to run). Do not quietly change the settings.
+- **The way to the model**: as in the contract table of SKILL.md, send `batches/` with the commands that the environment's subagent-call skill defines
+  (`.prompt.txt` -> `.out.json`). If there is no such tool, do not translate directly or guess a model server address; report and stop.
+  "Send it to the model" for the glossary (§4), review (§6) and style correction (§7) is the same way -- only the directory changes to `terms/`, `review/`, `style/`.
+- **Provenance of answers**: `merge` and the others accept only answers whose provenance stamp (`X.out.meta.json`), left by the calling tool, matches. Editing a received answer (including stripping a fence
+  or rewriting the JSON) changes the hash and the answer is refused -- `merge` already reads fences and invalid escapes such as `\_`, so there is no reason to edit.
+  There is no exception option -- when an answer is refused, get it again through the calling tool, or stop and report.
+- **Do not take answer files through a bare subagent tool.** An `.out.json` written by an agent that the tool spawned has no provenance stamp and is refused.
+  Send the prompts through a means that leaves the stamp (the calling skill's script). In another environment, when batches are handed to subagents one at a time, that environment's
+  calling skill has to define how the stamp is left, and no more than five are dispatched at once.
 
 ## 6. Review
 
@@ -203,7 +212,7 @@ python3 -I $T style-merge translated.json style --out translated.json
 python3 -I $T fixpunct translated.json --out translated.json                           # always, and last
 ```
 
-- **Style correction is optional.** `check` counts the sentences in polite style. If they are mixed in, correct 10 sentences at a time, at temperature 0, with reasoning off (E23). tr-agent
+- **Style correction is optional.** `check` counts the sentences in polite style. If they are mixed in, correct 10 sentences at a time, at temperature 0, with reasoning off (E23 -- pass the reasoning level to the calling tool; for temperature see "Temperature" in §5). tr-agent
   sent all the prose in scope; here only the sentences that end in polite style are sent -- this removes the chance of damaging sentences that are already right, and it has not been measured.
   Lines whose number does not match, empty lines and lines that lost a placeholder are not applied; the original sentence stays.
 - **Do not change sentence endings with string rules** (`합니다` -> `한다`, polite to plain). With adjectives this produces ungrammatical sentences (175 of 661, E23).
