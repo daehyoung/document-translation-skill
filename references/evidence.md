@@ -271,6 +271,47 @@ sample size). A number without its conditions cannot be carried over to another 
   formulas whose subscript is a word, a way to re-render only some formulas with `formula-merge`. The fixed skill was not run end to end again. It was not run with local models.
 - Source (author's run records, private): the 2412.05265v5 end-to-end run-001 report, inline-math tests on pp. 55–64 and pp. 65–74
 
+**E50 Neighbouring lines caught in formula images, and formula-only recognition libraries** [measured · 116 formula images from two books, judged by claude-opus-5-5 (the skill's formula review template), 1 run each]
+- Five libraries dedicated to formula image -> LaTeX were run on an Apple M1 Mac (CPU). Taken as is, nearly all their answers failed the code checks (the number not given as `\tag`, `array`/`split`,
+  `\[ \]`, `\eqno`), so they went to the judge after a normalization step that attaches the number from the text layer and changes the environments. A "content patch" is a judge's patch that changed characters, symbols, fonts or sub/superscripts.
+
+  | | 60 images, ch. 4 of the 315-page book: approved / content patch | 56 images, RL overview book: approved / content patch | seconds (median) |
+  |---|---|---|---|
+  | TexTeller 1.0.2 | 49 / 5 | 45 / 11 | 2.9 |
+  | PP-FormulaNet_plus-L | 49 / 6 | 30 / 23 | 7.5 |
+  | Pix2Text MFR 1.5 | 35 / 14 | 34 / 20 | 1.8 |
+  | UniMERNet (PaddleOCR version) | 40 / 14 | 33 / 22 | 9.8 |
+  | pix2tex 0.1.4 | 16 / 44 | 11 / 44 | 1.9 |
+  | For comparison (recounted by the same criterion): qwen4-35b | 51 / 4 | | |
+  | muse-glimmer-30b | 45 / 8 | | |
+  | claude-sonnet-5-5 | | 52 / 2 | |
+
+- Why the RL overview book scored lower: in 23 of its 56 images the converter's formula box had taken in body-text lines, leaving cut-off glyphs at the top or bottom edge of the image (0 of the 60 in chapter 4). The dedicated libraries render
+  everything they see -- on the 33 clean images TexTeller was approved on all 33, on the 23 with caught lines on 12. sonnet followed the "only one formula" instruction and was approved on 21 of those 23 as well.
+- After trimming the bands touching the image edges (a test script, edge-touching bands only): TexTeller on the 56 RL images went from 45 to 54 approved (from 12 to 21 on the 23 with caught lines). The two left were a whole body-text line caught inside
+  and a subscript fragment of a neighbouring formula.
+- The version put into the skill's `formula-batches` (standard library only, reading the PGM from `pdftoppm -gray`): it trims 23 of the 56 RL images, 7 of the 315-page book's 327, and 0 of chapter 4's 60.
+  The first rule (drop every band touching the edge) trimmed 9 of the book's 327, and 2 of those lost the formula's last line (the box fit the formula tightly, so the line touched the image edge) --
+  it was changed to "drop a band touching the edge only if it is low (22 pixels or less at 200 dpi) or also touches a side edge". A whole body-text line caught inside is trimmed as "a band further in from the edge band that is cut at the sides".
+  Running sonnet again on the trimmed images (review opus) gives 54 approved and 2 patched of 56 -- before trimming it was 52 and 4.
+- Added to the code checks: an answer whose `\text{...}` holds four or more words not in the text layer is not accepted. On past material (the book's 327, qwen4's 60, glimmer's 60, the two RL 56 sets) it catches 0.
+- Not measured: a person comparing the approved answers with the images; opening all 7 of the 327 trimmed images (only 2 were looked at);
+  other books; scanned PDFs (the ink threshold will differ). The band rule's thresholds were set by looking at these two books. texify could not be run for lack of disk space.
+- The form put into the skill (2026-12-11): formula route 3. The packages (texteller 1.0.2 and 1.2 GB of weights) are used only by `scripts/run_texteller.py`;
+  `tr_tool.py` uses only the standard library. Normalization is `normalize_latex` (same result as the test's `fix()` on all 116 images), and the command that takes the answers is `formula-ocr-merge`.
+  Not accepted by the code checks after normalization: 1 of chapter 4's 60, 5 of the RL 56 (1 with the trimmed images) -- taken as is, none of the 116 are accepted.
+  `run_texteller.py` was tried (2026-12-11, an Apple M1 Mac, CPU, 1 run): without a weights folder it downloads them itself (1.2 GB, 219 s for the first load, 9 s after that).
+  It rendered the 56 RL images as trimmed by the skill (23 of them trimmed) in 167 s (median 2.8 s per formula), and all 56 passed the code checks after `formula-ocr-merge`.
+  Compared with the answers sonnet rendered and opus reviewed for the same images: 42 identical in tokens, 13 differing only in notation (`\gets` and `\leftarrow`, the two forms of argmax, `\leq` and `\le`),
+  1 differing in content (f0008 -- a subscript fragment of a neighbouring formula went in as a superscript of `argmax`. **The code checks passed it** -- only review catches it).
+  Sending these 56 to the judge (opus, the skill's formula review template, 1 run) gives 55 approved, 1 patched (f0008, a content patch), 0 rejected -- on the same images sonnet had 54 approved, 2 patched,
+  and on the images before trimming TexTeller had 45 approved, 11 content patches. The band rule and the normalization were made while looking at these images, so these are not numbers on an unseen document.
+  Installation (the path that worked on that machine): a plain `pip install texteller==1.0.2` was not tried (it pulls in ray and streamlit too). It was installed into a virtual environment with `--no-deps`,
+  then transformers==4.47, optimum==1.24.0, onnxruntime, onnx, ml_dtypes, opencv-python-headless==4.11.0.86 (binary build), colorama, shapely, pyclipper, wget,
+  and a torchvision matching the torch version (0.26.0 for torch 2.11) were added. The environment is about 400 MB (torch not included).
+  The normalization rules were made by looking at the answers from the two books above, so the numbers above are not test numbers.
+- Source (author's run records, private): the formula-library benchmark report, trimming tests on the RL overview book, the whole 315-page book and its chapter 4
+
 ## Translation calls
 
 **E7 Take only the translation from the model, and re-attach the source field from the input** [measured · any model; observed on translategemma]

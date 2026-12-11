@@ -1296,17 +1296,86 @@ def formula_box(item, doc, margin=4.0):
     return page, left, top, right - left, bottom - top
 
 
-def crop_formula(pdf, box, out_png, dpi=200):
+def read_pgm(data: bytes):
+    """The PGM (P5) written by pdftoppm -gray -> (width, height, pixel bytes). Lets the rows of an image be inspected with the standard library alone."""
+    m = re.match(rb"P5\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+(\d+)\s", data)
+    if not m or int(m.group(3)) > 255:
+        return None
+    w, h = int(m.group(1)), int(m.group(2))
+    pixels = data[m.end():m.end() + w * h]
+    return (w, h, pixels) if len(pixels) == w * h else None
+
+
+def edge_trim(ink_rows, gap=4, pad=6, side_rows=None, max_cut=22):
+    """The row range left after trimming neighbouring lines caught on the top and bottom edges of an image. Takes whether each row has ink (a list of bools), splits it into bands separated by `gap` or more blank rows,
+    drops the outer bands that look like neighbouring lines, and returns (top, bottom) of the rest widened by `pad`. None if there is nothing to trim or no band would be left.
+    Bands taken as neighbouring lines: (1) a band touching the very top or bottom of the image that is at most `max_cut` high (only part of the glyphs caught) or also touches a side edge.
+    A band touching the edge that is tall with empty sides is a line of the formula -- the box just fits the formula tightly, and dropping it loses a line (2 of the 327 in one book did this) (2) going inward from it, bands whose ink touches the left or right edge
+    of the image (`side_rows`) -- a body-text line runs on past the box and so is cut at the sides, while a formula has margin in its box and does not reach the side edges. Trims from the outside only.
+    When the converter's formula box takes in a body-text line, cut-off glyphs remain at the image edge and the model renders them as part of the formula too (E50: 23 of 56 images)."""
+    bands, start, blank = [], None, 0
+    for i, ink in enumerate(ink_rows):
+        if ink:
+            start = i if start is None else start
+            blank = 0
+        elif start is not None:
+            blank += 1
+            if blank >= gap:
+                bands.append((start, i - blank + 1))
+                start = None
+    if start is not None:
+        bands.append((start, len(ink_rows)))
+
+    def foreign(band, at_edge_only=False):
+        side = bool(side_rows) and any(side_rows[band[0]:band[1]])
+        if band[0] == 0 or band[1] == len(ink_rows):
+            return band[1] - band[0] <= max_cut or side
+        return side and not at_edge_only
+
+    keep = list(bands)
+    for end in (0, -1):                      # from the top, then from the bottom: bands further in are looked at only if a band touched the edge
+        if keep and foreign(keep[end], at_edge_only=True):
+            keep.pop(end)
+            while keep and foreign(keep[end]):
+                keep.pop(end)
+    if not keep or len(keep) == len(bands):
+        return None
+    return max(0, keep[0][0] - pad), min(len(ink_rows), keep[-1][1] + pad)
+
+
+def crop_formula(pdf, box, out_png, dpi=200, trim=False):
+    """Crops a box from the PDF and writes it as PNG. With trim, it first reads the box once in grayscale and crops to the range with the lines caught on the top and bottom edges trimmed off.
+    Returns: False if it could not crop, True if it cropped, and the pixels trimmed (top, bottom) if it trimmed lines."""
     import subprocess
     page, left, top, w, h = box
     k = dpi / 72.0
-    cmd = ["pdftoppm", "-f", str(page), "-l", str(page), "-r", str(dpi), "-x", str(int(left * k)), "-y", str(int(top * k)),
-           "-W", str(int(w * k) + 1), "-H", str(int(h * k) + 1), "-png", "-singlefile", pdf, out_png[:-4]]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True)
-    except FileNotFoundError:
-        raise SystemExit("pdftoppm (poppler) is not installed. Cannot crop formula images -- install it or tell the user")
-    return r.returncode == 0 and os.path.exists(out_png)
+    x, y, width, height = int(left * k), int(top * k), int(w * k) + 1, int(h * k) + 1
+
+    def run(extra, y0, h0, stem):
+        cmd = ["pdftoppm", "-f", str(page), "-l", str(page), "-r", str(dpi), "-x", str(x), "-y", str(y0),
+               "-W", str(width), "-H", str(h0)] + extra + ["-singlefile", pdf, stem]
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True).returncode == 0
+        except FileNotFoundError:
+            raise SystemExit("pdftoppm (poppler) is not installed. Cannot crop formula images -- install it or tell the user")
+
+    cut = None
+    if trim:
+        stem = out_png[:-4] + ".trim"
+        if run(["-gray"], y, height, stem) and os.path.exists(stem + ".pgm"):
+            with open(stem + ".pgm", "rb") as f:
+                pgm = read_pgm(f.read())
+            os.remove(stem + ".pgm")
+            if pgm:
+                pw, ph, pixels = pgm
+                rows = [min(pixels[r * pw:(r + 1) * pw]) < 200 for r in range(ph)]
+                sides = [min(pixels[r * pw:r * pw + 2] + pixels[(r + 1) * pw - 2:(r + 1) * pw]) < 200 for r in range(ph)]
+                span = edge_trim(rows, gap=max(2, round(dpi * 0.02)), pad=round(dpi * 0.03), side_rows=sides, max_cut=round(dpi * 0.11))
+                if span:
+                    cut = (span[0], ph - span[1])
+                    y, height = y + span[0], span[1] - span[0]
+    ok = run(["-png"], y, height, out_png[:-4]) and os.path.exists(out_png)
+    return (cut or True) if ok else False
 
 
 LATEX_FENCE = re.compile(r"```(?:latex|tex|math)?[ \t]*\n(.*?)\n?```", re.S)
@@ -1390,6 +1459,11 @@ def check_latex(latex, text_layer):
              if text_layer and f"({n})" not in layer_flat]
     if extra:
         why.append(f"error: the LaTeX has an equation number not in the text layer: {extra} -- a line of a neighbouring formula may have been cropped into the image. Render only the formula carrying the text layer's number")
+    layer_words = set(re.findall(r"[a-z]{3,}", (text_layer or "").lower()))
+    prose = [w for chunk in re.findall(r"\\(?:text|textrm|textit|textbf|mbox)\s*\{([^{}]*)\}", latex) for w in re.findall(r"[A-Za-z]{3,}", chunk)
+             if w.lower() not in layer_words]
+    if text_layer and len(prose) >= 4:
+        why.append("error: \\text holds several words not in the text layer -- a body-text sentence caught in the image was rendered as the formula: " + " ".join(prose[:6]))
     body = re.sub(r"\\tag\{[^}]*\}", "", latex)
     flat = re.sub(r"\\(?:mathrm|text|operatorname|mathbf|mathit|mathcal|mathbb|boldsymbol|textbf|textit)\b", "", body)
     layer = FORMULA_NUMBER.sub("", text_layer or "")
@@ -1407,6 +1481,77 @@ def check_latex(latex, text_layer):
     if missing:
         why.append("in the text layer but not in the LaTeX: " + " ".join(sorted(missing)[:12]))
     return why
+
+
+# ---------------------------------------------------------------------------------------------
+# Answers of a formula-only recognition library (TexTeller) -- the library produces the characters and symbols, code normalizes the form (E50)
+# Taken as is, the library's answers fail check_latex almost every time: it writes the equation number as characters instead of \\tag, and uses array/split and \\[ \\].
+# The normalization rules were made by looking at the answers for two books (116 images) -- other documents may fail more often, and formulas that fail stay as images.
+# ---------------------------------------------------------------------------------------------
+
+OCR_SPACING = r"(?:\\(?:qquad|quad|hfill|[;,!: ]|hspace\{[^}]*\})|~|\s)*"
+
+
+def normalize_latex(latex, text_layer):
+    """Normalizes a library answer into a form that can go inside `$$`. The characters, symbols and sub/superscript structure are not touched:
+    an equation number written as characters is removed and attached from the text layer as \tag, an outer array becomes aligned, the eqnarray form `& = &` becomes `&=`, old font commands ({\\bf x}) take the new form."""
+    s = re.sub(r"\s*\n\s*", " ", (latex or "").strip())
+    s = re.sub(r"^\\\[\s*|\s*\\\]$", "", s)                      # an answer wrapped in \\[ ... \\] (TexTeller)
+    s = re.sub(r"\\(begin|end)\{split\}", r"\\\1{aligned}", s)
+    s = re.sub(r"\\hfillbreak|\\hfill(?![A-Za-z])|\\nonumber(?![A-Za-z])", " ", s)
+    s = re.sub(r"\\eqno(?![A-Za-z])|\\hskip\s*-?[\d.]+\s*(?:pt|em|ex|cm|mm|in)", " ", s)
+    for old, new in (("bf", "mathbf"), ("rm", "mathrm"), ("cal", "mathcal"), ("it", "mathit"), ("sf", "mathsf"), ("tt", "mathtt")):
+        s = re.sub(r"\{\s*\\" + old + r"(?![A-Za-z])\s*([^{}]*)\}", lambda m, new=new: "\\" + new + "{" + m.group(1).strip() + "}", s)
+    m = FORMULA_NUMBER.search(text_layer or "")
+    number = re.sub(r"\s", "", m.group(1)) if m else None
+    s = re.sub(r"\\tag\s*\*?\s*\{[^}]*\}", "", s)
+    if number:
+        num = r"\s*".join(re.escape(ch) for ch in number)
+        font = r"\\(?:text|textrm|mathrm|mathsf|mathbf)\s*"
+        s = re.sub(OCR_SPACING + font + r"\{\s*\(\s*\$?\s*" + num + r"\s*\$?\s*\)\s*\}" + OCR_SPACING, " ", s)   # \\text{(4.36)}, \\mathrm{(2.8)}
+        s = re.sub(OCR_SPACING + r"\(\s*" + font + r"\{\s*" + num + r"\s*\}\s*\)" + OCR_SPACING, " ", s)                 # (\\mathsf{4.45})
+        s = re.sub(OCR_SPACING + r"\(\s*" + num + r"\s*\)" + OCR_SPACING, " ", s)         # a number written as characters (even inside a cell). Braces are not touched
+    s = re.sub(OCR_SPACING + r"$", "", s)
+    s = re.sub(r"^\\begin\s*\{array\}\s*\{[^}]*\}(.*)\\end\s*\{array\}$", r"\\begin{aligned}\1\\end{aligned}", s, flags=re.S)
+    if s.startswith(r"\begin{aligned}"):
+        s = re.sub(r"&\s*(\{\s*)?(=|<|>|\\leq?|\\geq?|\\approx|\\triangleq|\\equiv|\\propto|\\sim)(\s*\})?\s*&", r"&\2 ", s)
+        s = re.sub(r"(\\\\\s*)+\\end\{aligned\}$", r"\\end{aligned}", s)
+        if "\\\\" not in s:                                  # a one-line formula loses the environment
+            s = s[len(r"\begin{aligned}"):-len(r"\end{aligned}")].replace("&", " ").strip()
+    if number:
+        s = s.rstrip() + r" \tag{" + number + "}"
+    return s
+
+
+def merge_formula_ocr(index, answers, library):
+    """Normalizes the library answers {formula name: LaTeX}, runs the code checks and puts them into formulas.json. Formulas that have passed review are not touched.
+    These are script output, not model answers, so the provenance stamp (.out.meta.json) is not checked -- instead the library that produced them is recorded,
+    and they still have to pass review (formula-review-batches, model answers whose provenance stamp is checked) before going into the text."""
+    rep = {"ok": 0, "watch": [], "error": [], "missing": []}
+    for fid in index["order"]:
+        entry = index["formulas"][fid]
+        if entry.get("reviewed"):
+            rep["ok"] += 1
+            continue
+        raw = answers.get(fid)
+        if isinstance(raw, dict):
+            raw = raw.get("latex")
+        if not isinstance(raw, str) or not raw.strip():
+            rep["missing"].append(fid)
+            continue
+        latex = normalize_latex(raw, entry["text_layer"])
+        why = check_latex(latex, entry["text_layer"])
+        entry["latex"], entry["why"], entry["by"] = latex, why, library
+        if any(w.startswith("error:") for w in why):
+            entry["status"] = "error"
+            rep["error"].append(fid)
+        elif why:
+            entry["status"] = "watch"
+            rep["watch"].append(fid)
+        else:
+            entry["status"] = "ok"
+            rep["ok"] += 1
+    return rep
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1624,7 +1769,7 @@ def write_inline_batches(text, doc, pdf, out_dir, template, dpi=200, pages=None)
             gid = "m%04d" % (len(index["order"]) + 1)
             part = group["spans"][k:k + INLINE_PER_CALL]
             png = os.path.join(out_dir, "p%d_%d.png" % (box[0], int(box[2])))
-            if not os.path.exists(png) and not crop_formula(pdf, box, png, dpi):
+            if not os.path.exists(png) and not crop_formula(pdf, box, png, dpi):      # paragraph images are not trimmed
                 index["noimage"] += len(part)
                 continue
             line, marked, last = lines[group["line"]], [], 0
@@ -1780,12 +1925,15 @@ def write_formula_batches(doc_json, pdf, out_dir, template, dpi=200):
         fid = "f%04d" % (k + 1)
         box = formula_box(item, doc)
         png = os.path.join(out_dir, fid + ".png")
-        if not os.path.exists(png) and not crop_formula(pdf, box, png, dpi):
+        cropped = crop_formula(pdf, box, png, dpi, trim=True) if not os.path.exists(png) else True
+        if not cropped:
             failed.append(fid)
         layer = re.sub(r"\s+", " ", item.get("orig") or "").strip()
         entry = {"id": fid, "page": box[0], "box": [round(v, 1) for v in box[1:]], "text_layer": layer,
                  "image": os.path.basename(png), "latex": None, "status": "todo", "why": [], "reviewed": False,
                  "layout_why": layout.get(fid, [])}
+        if isinstance(cropped, tuple):
+            entry["trimmed"] = list(cropped)          # pixels trimmed from the top and bottom of the image (neighbouring lines caught on the edge)
         index["order"].append(fid)
         index["formulas"][fid] = entry
         save(os.path.join(out_dir, fid + ".in.json"), {"id": fid, "page": box[0], "text_layer": layer, "image": entry["image"]})
@@ -2693,6 +2841,17 @@ def selftest_checks_added(expect):
            f"a particle after math is matched to the final consonant of the last symbol (left alone if it ends in a word): {got!r} {jc}")
     expect([math_final(x) for x in ("$\\gamma^t$", "$V^*$", "$\\frac{a}{b}$", "$\\max$", "$x_n$", "$\\ell$", "$\\gamma = 0.9$")] == [None, "", None, None, "x", "ㄹ", ""],
            "math ending in a superscript, a fraction or a word is reported as having an unknown final consonant")
+    rows = [True] * 3 + [False] * 5 + [True] * 20 + [False] * 6 + [True] * 12 + [False] * 5 + [True] * 4
+    expect(edge_trim(rows, gap=4, pad=2) == (6, 48), f"trims the bands touching the top and bottom edges of the image: {edge_trim(rows, gap=4, pad=2)}")
+    sides = [False] * 34 + [True] * 12 + [False] * 9
+    expect(edge_trim(rows, gap=4, pad=2, side_rows=sides) == (6, 30), f"also trims a body-text line cut at the sides, inside a band touching the edge: {edge_trim(rows, gap=4, pad=2, side_rows=sides)}")
+    expect(edge_trim([False] * 4 + [True] * 10 + [False] * 6 + [True] * 8 + [False] * 4, side_rows=[True] * 32) is None, "without a band touching the top or bottom edge, touching a side alone does not trim")
+    expect(edge_trim([False] * 4 + [True] * 10 + [False] * 4) is None and edge_trim([True] * 10) is None, "leaves the image as is if no band touches the edge or no band would be left")
+    tall = [False] * 3 + [True] * 30 + [False] * 6 + [True] * 50
+    expect(edge_trim(tall) is None, "a tall band with empty sides is a line of the formula and is not trimmed, even if it touches the edge")
+    expect(read_pgm(b"P5\n# c\n3 2\n255\n" + bytes([0, 255, 255, 255, 255, 255])) == (3, 2, bytes([0, 255, 255, 255, 255, 255])), "reads PGM")
+    expect(any("body-text sentence" in w for w in check_latex(r"V(s) = 1 \\text{error. Applying the Bellman operator to a state is called} \\tag{2.6}", "V ( s ) = 1 (2.6)")), "an answer that rendered a body-text sentence caught in the image is not accepted")
+    expect(not any("body-text sentence" in w for w in check_latex(r"x = 1 \\text{ if } y > 0 \\text{ and otherwise zero} \\tag{2.6}", "x = 1 if y > 0 and otherwise zero (2.6)")), "words that are in the text layer are not taken as a body-text sentence")
     new, done = apply_inline(line, index)
     expect(done == 1 and new.startswith(r"The policy $\log \pi_\theta(a_t \mid s_t)$, given state s t. We set"), f"inserts only accepted spans: {new!r}")
     index["groups"]["m0001"]["spans"][0]["start"] = 10
@@ -2740,6 +2899,20 @@ def selftest_formula(expect):
     expect(clean_latex("```latex\n$$\nx_i\n$$\n```") == "x_i", "formula: also reads bare LaTeX wrapped in a fence and $$")
     expect(clean_latex('{"latex": "\\frac{a}{b} \\, c \\tag{1}"') is None and clean_latex('{"latex": "a \\_ \\q b" "x"}') is None,
            "formula: an answer that tried to be JSON and broke is not accepted as a formula (counted as unreadable)")
+    raw = "\\[\n\\begin{split}\na&\\ =\\ b\\\\\n&\\ =\\ c,\\qquad\\quad(4.22)\n\\end{split}\n\\]"
+    got = normalize_latex(raw, "a = b = c , (4.22)")
+    expect(check_latex(raw, "a = b = c , (4.22)") != [] and "\\tag{4.22}" in got and "split" not in got and "(4.22)" not in got.replace("\\tag{4.22}", "")
+           and not any(w.startswith("error:") for w in check_latex(got, "a = b = c , (4.22)")),
+           f"formula: a library answer (\\[ \\], split, the number written as characters) passes the code checks once normalized: {got}")
+    expect(normalize_latex("{\\bf x} = y \\eqno", "x = y") == "\\mathbf{x} = y", "formula: normalization replaces old font commands and \\eqno, and attaches no \\tag when there is no number")
+    idx = {"order": ["f0001", "f0002", "f0003"], "formulas": {
+        "f0001": {"id": "f0001", "text_layer": "a = b (1.1)", "image": "f0001.png", "latex": None, "why": [], "reviewed": False, "status": "new"},
+        "f0002": {"id": "f0002", "text_layer": "x k", "image": "f0002.png", "latex": "x_k", "why": [], "reviewed": True, "status": "ok"},
+        "f0003": {"id": "f0003", "text_layer": "y = z (1.2)", "image": "f0003.png", "latex": None, "why": [], "reviewed": False, "status": "new"}}}
+    rep = merge_formula_ocr(idx, {"f0001": {"latex": "a = b \\qquad (1.1)"}, "f0002": "WRONG", "f0003": "y = z }"}, "TexTeller")
+    expect(idx["formulas"]["f0001"]["latex"] == "a = b \\tag{1.1}" and idx["formulas"]["f0001"]["by"] == "TexTeller" and not idx["formulas"]["f0001"]["reviewed"]
+           and idx["formulas"]["f0002"]["latex"] == "x_k" and rep["error"] == ["f0003"],
+           f"formula: library answers are normalized and stored but left unreviewed, reviewed formulas are not touched, and broken answers are not accepted: {rep}")
     layer = "ˆ a sc = arg max a ∈ A ∑ N k =1 1 (Extract(ˆ y k ) = a ) , (6.6)"
     good = "\\hat{a}_{sc} = \\arg\\max_{a\\in A}\\sum_{k=1}^{N}\\mathbb{1}(\\mathrm{Extract}(\\hat{\\mathbf{y}}^k)=a), \\tag{6.6}"
     expect(check_latex(good, layer) == [], f"formula: a correct formula passes: {check_latex(good, layer)}")
@@ -3836,6 +4009,10 @@ def cmd_formula_batches(a):
                 index["formulas"][fid] = prev
     save(a.out, index)
     print(f"formulas not read {len(index['order'])} -> {a.out_dir} (one question per formula; the images are listed in .prompt.files)")
+    trimmed = [f for f in index["order"] if index["formulas"][f].get("trimmed")]
+    if trimmed:
+        print(f"  formulas with neighbouring lines trimmed off the image edges {len(trimmed)}: {' '.join(trimmed[:12])}{' ...' if len(trimmed) > 12 else ''}"
+              f" (the converter's formula box took in body-text lines. Open a few of the trimmed images)")
     if failed:
         print(f"  formulas whose image could not be cropped {len(failed)}: {' '.join(failed[:10])}")
     if not index["order"]:
@@ -3943,6 +4120,21 @@ def cmd_formula_merge(a):
         for fid in rep[key][:a.show]:
             print(f"  {key} {fid}: {'; '.join(index['formulas'][fid]['why'])}")
     return 1 if rep["unparsable"] else 0
+
+
+def cmd_formula_ocr_merge(a):
+    index = load(a.formulas)
+    data = load(a.answers)
+    library = a.library or (data.get("lib") if isinstance(data, dict) else None) or "ocr"
+    answers = data.get("results", data) if isinstance(data, dict) else {}
+    rep = merge_formula_ocr(index, answers, library)
+    save(a.out, index)
+    print(f"formulas {len(index['order'])} ({library}) -- received {rep['ok'] + len(rep['watch']) + len(rep['error'])}"
+          f" (passed the code checks {rep['ok']}, watch {len(rep['watch'])}, not accepted {len(rep['error'])}) -- no answer {len(rep['missing'])}")
+    for key in ("error", "watch"):
+        for fid in rep[key][:a.show]:
+            print(f"  {key} {fid}: {'; '.join(index['formulas'][fid]['why'])}")
+    return 0
 
 
 def cmd_formula_review_batches(a):
@@ -4199,6 +4391,12 @@ def build_parser():
     s.add_argument("out_dir")
     s.add_argument("--out", required=True)
     s.add_argument("--show", type=int, default=20)
+    s = sub.add_parser("formula-ocr-merge", help="answers of a formula-only recognition library (TexTeller) -> normalization -> formulas.json (the same code checks as formula-merge)")
+    s.add_argument("formulas")
+    s.add_argument("answers", help="{formula name: LaTeX}, or the {lib, results} written by run_texteller.py")
+    s.add_argument("--out", required=True)
+    s.add_argument("--library", help="name of the library that produced the answers (default: lib in the answer file)")
+    s.add_argument("--show", type=int, default=20)
     s = sub.add_parser("formula-review-batches", help="review questions comparing the LaTeX received against the image (one per formula)")
     s.add_argument("formulas")
     s.add_argument("--src-dir", required=True, help="the folder with the formula images (the --out-dir of formula-batches)")
@@ -4338,7 +4536,7 @@ COMMANDS = {
     "glossary-check": cmd_glossary_check, "glossary-fix": cmd_glossary_fix,
     "retranslate": cmd_retranslate, "review-flags": cmd_review_flags, "convert-check": cmd_convert_check,
     "keyword-heads": cmd_keyword_heads, "inline-math": cmd_inline_math, "inline-math-apply": cmd_inline_math_apply, "inline-math-review": cmd_inline_math_review, "keyword-frequent": cmd_keyword_frequent, "keyword-frequent-merge": cmd_keyword_frequent_merge,
-    "formula-batches": cmd_formula_batches, "formula-merge": cmd_formula_merge,
+    "formula-batches": cmd_formula_batches, "formula-merge": cmd_formula_merge, "formula-ocr-merge": cmd_formula_ocr_merge,
     "formula-review-batches": cmd_formula_review_batches, "formula-apply-review": cmd_formula_apply_review,
     "formula-positions": cmd_formula_positions, "formula-move": cmd_formula_move,
     "formula-apply": cmd_formula_apply,

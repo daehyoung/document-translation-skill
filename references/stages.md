@@ -112,8 +112,23 @@ after a rule point to the evidence in [evidence.md](evidence.md). Every command 
 
 **Input**: the docling JSON, the source PDF, the converted markdown. **Output**: `formulas.json`, formula images, the source with named markers, and, after assembly, the translation with `$$` blocks.
 If the conversion output contains no `<!-- formula-not-decoded -->` at all, skip this.
-**Before starting, check that a model that reads images is available** (the image-input field in the calling tool's model list). If there is none, do only the naming and the position check
-in this stage and leave the formulas as images -- do not have LaTeX written from the text layer alone.
+**Before starting, decide which route will render the formulas.** There are three:
+
+| | Renders the formulas | Recommended | What it needs |
+|---|---|---|---|
+| 1 | a frontier model (API) | claude-sonnet-5-5 | an API model that takes image input |
+| 2 | a local model | qwen4-35b | a local model that takes image input (the image-input field in the calling tool's model list) |
+| 3 | TexTeller (a formula-only recognition library) | -- | the Python package `texteller` 1.0.2 and about 1.2 GB of weights. Check that `python3 -c "import texteller"` works |
+
+- **If the translation and review models are frontier models, take route 1** (without asking; write it in `run.md`). **If they are local models, it is route 2 or 3** -- check which can be used,
+  then ask the user which of the two to take. If only one can be used, take it and write the reason in `run.md`. If the user has specified a route, follow it.
+  In an unattended run whose instructions name no route, take route 2 (route 3 if 2 is unavailable) and write it in `run.md`.
+- If the chosen route cannot be used (no model that reads images, no package), say so and ask for another number. **If none of the three works**, do only the naming and the position check
+  in this stage and leave the formulas as images -- do not have LaTeX written from the text layer alone.
+- The route changes only the "render" step in (4) below. Cropping the images, the position check, the code checks, **review** and insertion are the same for all three. With route 3 too, review is done by a model that reads images --
+  without one, the formulas route 3 rendered cannot pass review either and stay as images.
+- Measured (E50, 116 images from two books, judged by opus, 1 run each): approved -- qwen4-35b 51 of 60, sonnet 52 of 56, TexTeller 49 of 60 and 45 of 56
+  (54 of 56 on images with the neighbouring lines trimmed). TexTeller renders everything visible in the image, so opening the trimmed images matters even more.
 
 ```bash
 # (1) right after conversion, before clean-up: crop an image of each formula and name the placeholders
@@ -127,6 +142,9 @@ python3 -I $T formula-move source.md formula-pos --formulas formulas.json --out 
 # (4) render the formulas and review them -- this may run separately from translation (if there are many, use the calling tool's concurrent execution)
 #   formulas/f0001.prompt.txt (+ the image listed in .prompt.files) -> model -> formulas/f0001.out.json (one ```latex fenced block, not JSON)
 python3 -I $T formula-merge formulas.json formulas --out formulas.json            # bracket pairs, equation numbers, missing symbols
+#   with route 3, instead of the two lines above (not a model call; only this script needs the packages, and it exits with 2 without them):
+#   python3 $S/run_texteller.py formulas --out formulas/texteller.json            # $S = the skill's scripts/
+#   python3 -I $T formula-ocr-merge formulas.json formulas/texteller.json --out formulas.json   # normalization (number -> \tag, split -> aligned), then the same code checks
 python3 -I $T formula-review-batches formulas.json --src-dir formulas --out-dir formula-review --template $TPL/formula_review.txt
 #   -> review model (a different model from the one that rendered them). The answer is a `DECISION: APPROVED|PATCH|REJECT` line, a `WHY:` line, and a ```latex block only when patching
 python3 -I $T formula-apply-review formulas.json formula-review --out formulas.json
@@ -142,6 +160,12 @@ python3 -I $T formula-apply out/<document>.ko.md formulas.json --out out/<docume
   and a numbered list of the 10 blocks before and after, and answers only "keep" or "after block N" -- **the model does not rewrite the source.** `formula-move` moves only the one marker line,
   and verifies that the characters, apart from the marker, are the same except for whitespace. If the marker was splitting a sentence (the text before ends without sentence-final punctuation and the text after starts lowercase), it joins that place.
   Measured in E42 -- 4 suspects among 86 formulas in chapter 4 (1 moved), 8 suspects among 327 in the whole book (1 moved).
+- **Trim neighbouring lines off the formula images** (when `formula-batches` crops the images, E50). When the converter's formula box takes in a body-text line above or below, cut-off glyphs remain at the image edge,
+  and the model renders them too or merges a line of a neighbouring formula into the formula. The image is split into horizontal bands (groups of rows with ink); among the bands touching the very top or bottom,
+  the low ones (only part of the glyphs caught) or those also touching a side edge are dropped, along with side-cut bands further in from them (a whole body-text line caught inside), and the image is cropped again.
+  A band touching the edge that is tall with empty sides is a line of the formula and is kept (the box fit the formula tightly); if no band would be left, the image is left as is. Trimmed formulas show up in `formulas.json`'s
+  `trimmed` and in the output of `formula-batches` -- **open a few of the trimmed images to see that no line of the formula was cut.** What it cannot trim: small pieces that touch neither the edge
+  nor the sides, such as a subscript of a neighbouring formula. If the answer's `\text{...}` holds four or more words not in the text layer, it is taken as a rendered body-text sentence and not accepted.
 - **Formulas are not received in JSON.** LaTeX's backslashes and braces collide with JSON. If the model writes a single backslash, `\\frac`, `\\theta`, `\\tag`,
   `\\beta`, `\\nabla`, `\\right` are read by JSON without any error as "form feed + rac", "tab + heta" (because `\\f \\t \\b \\n \\r` are control characters), and if it doubles them and gets it wrong,
   the whole answer breaks. So formulas are received as a ```` ```latex ```` fenced block, and reviews as a decision line and a fenced block. The old form (`{"latex": ...}`) is still read, but
