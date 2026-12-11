@@ -1,0 +1,20 @@
+A script suspects that ONE display equation was put in the wrong place when a PDF page was converted to text. Decide where it belongs.
+
+You are given two images: (1) the PDF page (page {page}), (2) the equation cropped from that page.
+Below is the converted text around the place where the equation currently sits, as numbered blocks in their current order.
+
+Why the script suspects it:
+{why}
+
+The equation (text layer, flattened): {text_layer}
+
+Look at the page image and find the equation. Read the text immediately ABOVE it on the page: the equation belongs right after the block that contains that text.
+- If the equation already sits right after that block (the marker line is in the correct place), answer KEEP. An equation inside a footnote, or one whose number is out of order for a legitimate reason, also stays: KEEP.
+- Otherwise answer MOVE and give the number of the block it must come right after.
+- If the correct place is not among the listed blocks, or you cannot tell, answer KEEP and say so in "why".
+You only choose the place. Do not rewrite any text.
+
+Return ONLY a JSON object: {"decision": "KEEP" | "MOVE", "after": <block number, only for MOVE>, "why": "<one short sentence>"}
+
+[BLOCKS IN CURRENT ORDER]
+{listing}

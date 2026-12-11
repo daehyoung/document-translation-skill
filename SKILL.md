@@ -146,13 +146,27 @@ T=<this skill folder>/scripts/tr_tool.py      TPL=<this skill folder>/templates
    names, the reasoning level, and the values the calling side cannot set (temperature and the like). If the document is large enough to run for more than a few dozen minutes, also check, as the calling tool's skill
    directs, that the model server can be used for that long (a reservation, for example) (one paper of 623 units took about 80 minutes for translation and review). If there is no tool, report and stop here --
    that is cheaper than finishing conversion and segmentation and then getting stuck at translation.
-1. **Conversion** (`stages.md` §1). What to convert with is in "Who does each stage" below. When done, **compare the character count of each page with the PDF text layer**
+1. **Conversion** (`stages.md` §1). **Ask the user whether to use docling** (unless they have already said): whether to use it, and what the server address or command is.
+   Once you have the answer, confirm that it is actually reachable (`/health` or `docling --version`). If it is not, do not quietly fall back to `pdftotext`; tell the user so, and what
+   is lost (heading depth, tables, code box coordinates, the formula stage), and ask again. Write in `run.md` the tool used, its version, and whether JSON was received.
+   Right after conversion, run `convert-check <converted markdown> --pdf <source>` to see dropped numbers (table cells), and if there are formulas that could not be read, name
+   the placeholders with `formula-batches --mark` (before clean-up -- see Formulas below). When done, **compare the character count of each page with the PDF text layer**
    (empty pages, half-empty pages), and open samples of tables, figures, code, lists and heading depth. Show the result to the user and ask whether to go on to translation.
-2. **Clean-up** (`stages.md` §2). Join sentences broken across a page break, join cut headings (`segment` reports candidates), handle running headers/footers. After fixing, compare to make sure no characters other than whitespace have disappeared.
+2. **Clean-up** (`stages.md` §2). Join sentences broken across a page break, join cut headings (`segment` reports candidates), handle running headers/footers, remove spaces the converter inserted (`despace source.md` -- in URLs, inside parentheses, before punctuation). After fixing, compare to make sure no characters other than whitespace have disappeared.
+   **Formulas** (`stages.md` §2.5): when the conversion output contains `<!-- formula-not-decoded -->`. First check that a model that reads images is available (if not, the formulas stay as images).
+   `formula-batches --mark` writes an image and a question for each formula and names the placeholders (before clean-up) -> clean-up -> `formula-positions` asks the model only about formulas
+   whose position is suspicious, and `formula-move` moves the markers -> a model renders each formula as LaTeX (`formula-merge`) and a different model reviews it against the image
+   (`formula-review-batches`, `formula-apply-review`) -- this part may run separately from translation -> **after assembly**, `formula-apply` finds the markers in the translation
+   by name and replaces them with `$$` blocks. Formulas that did not pass review stay as images and are listed in the report.
+   **Inline math** (`stages.md` §2.6): `inline-math source.md` counts the broken spans (`π θ ( a t | s t )`). If it is not 0 and a model that reads images is available,
+   on the cleaned-up source `inline-math --out-dir` writes paragraph images and questions -> the model answers only the LaTeX of each span -> `inline-math-apply` compares the characters and then
+   inserts it as `$...$` -> a different model reviews it against the image (`inline-math-review`). The model does not rewrite the source sentences. Spans that fail a check stay as in the source.
 3. **Segmentation**: `segment source.md --out units.json`, then join the source back with `assemble units.json --source-only` (round-trip) and check that it is the same apart from whitespace.
 4. **Glossary** (`stages.md` §4):
-   `keyword-batches` -> model -> `keyword-merge [--seed <index terms>]` -> `kwic` -> `glossary-batches` -> model -> `glossary-merge`.
+   `keyword-batches` -> model -> `keyword-merge [--seed <index terms>]` -> `keyword-heads` (last words of compounds as stand-alone candidates) -> `keyword-frequent` -> model -> `keyword-frequent-merge` (among frequent words with no stand-alone entry, the ones the model picked) -> `kwic` -> `glossary-batches` -> model -> `glossary-merge`.
    After building it, state the number of entries, and stop if the glossary is empty (an empty glossary once went through three runs without anyone noticing).
+   **Before translation, fix the places where glossary entries disagree with each other**: `glossary-check glossary.json --out-dir terms --template $TPL/glossary_check.txt --kwic kwic.json` -> model ->
+   `glossary-fix terms --glossary glossary.json --out glossary.json`. A glossary built by asking 25 terms at a time separately gives the same word diverging renderings (E41).
 5. **Translation** (`stages.md` §5). Send the `*.prompt.txt` files that `batches` wrote **through the calling tool** (the contract above -- you do not write the answers yourself):
    ```bash
    python3 -I $T batches units.json --out-dir batches --glossary glossary.json --template $TPL/translate.txt
@@ -163,8 +177,10 @@ T=<this skill folder>/scripts/tr_tool.py      TPL=<this skill folder>/templates
    `merge` shows missing units, keys that were not asked for, placeholders that did not come back and outputs it could not read. Repeat until nothing is missing.
 6. **Review** (`stages.md` §6): `review-batches` -> review model -> `apply-review` -> rejected units go back to `batches` -> `merge` -> review again.
    If a re-translated unit is rejected again, it is put in an `_x` batch, and the review model translates that batch (reviewer translation, listed in the report).
-7. **Post-processing**: if the polite style (`합니다`체) is mixed in, `style-batches` -> model -> `style-merge`. And always, at the very end, `fixpunct`.
-8. **Check and assembly**: `check translated.json --glossary glossary.json --json check.json`, `assemble translated.json --out out/<document>.ko.md`.
+   When review is done, run `check`, and send the units flagged for a glossary term not followed, English left untranslated or a missing citation back to review once more, with the reasons, using `review-flags` (`stages.md` §6).
+7. **Post-processing**: if the polite style (`합니다`체) is mixed in, `style-batches` -> model -> `style-merge`. And always `despace translated.json` (converter spaces left in the translation, and particles spaced after Latin text), and at the very end, `fixpunct`.
+8. **Check and assembly**: `check translated.json --glossary glossary.json --json check.json`, `assemble translated.json --out out/<document>.ko.md`,
+   and if there are formula markers, `formula-apply out/<document>.ko.md formulas.json --out out/<document>.ko.md`.
 9. **Inspection** (`stages.md` §9): read the final document at the beginning, the middle and the end, compare the places the checks flagged against the source, and write down the stage of origin of each defect.
    If the source has to be fixed, segment again in a new run directory and carry the old translations over with `carry` (only units whose source changed go out for translation again).
    Do not re-translate a unit in which only one term is wrong; add the term to the glossary and send the unit back to review only (`stages.md` §9, item 5).
@@ -183,6 +199,8 @@ Whichever way the answers came, `merge` checks them in the same way.
 | Conversion (digital PDF) | docling (`docling-serve` or the `docling` CLI). Get JSON and markdown together | `pdftotext -layout`, PyMuPDF. **This path was never measured in tr-agent** -- heading depth, tables and lists disappear, so open the result more carefully | E3, E4 |
 | Conversion (scanned) | Only when the user says it is a scan. Going through docling is tr-agent's direction, but the choice of OCR engine is **open** | tesseract (for Korean, `kor.traineddata`). Compare the result with the page images | E2, E5 |
 | Line breaks in code blocks | Read the code again from the PDF text layer using the converter's box coordinates | Mark it "needs comparison with the source" | E4 |
+| Formulas | A model that reads images renders each formula as LaTeX, and a **different** model reviews it against the image (`formula-*`; the calling tool sends the image along) | If there is no docling JSON or no model that reads images, leave the formulas as images and list them in the report. Do not have LaTeX written from the text layer alone | E42 |
+| Glossary conflicts | `glossary-check` produces candidates and a model decides which renderings to change (`glossary-fix`) | Show the candidate list to the user | E41 |
 | Segmentation, batching, merging, applying review, checks, assembly | `scripts/tr_tool.py` (Python 3.9+, standard library only) | -- | -- |
 | Translation | The model the user designated, called through the tool of the contract above. If none was designated, ask | If there is no calling tool, report and stop. Direct translation by the session model is not accepted (the tool refuses it) | chosen |
 | Review | A model **different** from the translating one | If only the same family is available, write that in the report and use a fresh subagent that only compares against the source | chosen |
@@ -195,13 +213,13 @@ on small local models. With the session model, keep only the contract (ids in, `
 ## Working with the user
 
 - **Ask before starting** (do not ask about what the user has already said): the source file; **whether it is scanned or digital** (the user decides -- automatic
-  detection by looking inside the PDF misread a compressed digital book as a scan, E5); the scope (all / some chapters / sections to leave in the original, such as the bibliography and the index); the target style (default `-다`); any existing
+  detection by looking inside the PDF misread a compressed digital book as a scan, E5); **whether to use docling for conversion and where it is** (a `docling-serve` address or the `docling` command; do not find and decide this yourself -- see step 1 below); the scope (all / some chapters / sections to leave in the original, such as the bibliography and the index); the target style (default `-다`); any existing
   glossary or renderings that must be kept; whether to keep the book title and proper nouns in the original; the model that translates and the model that reviews; where the outputs go.
   Write the answers in `run.md`. Decisions that the translator and the reviewer both need to know, such as style and proper nouns, go into `segment --style-guide "..."` --
   it is stored in `units.json` and goes into the translation template and the review template as the same sentence (it was once written separately in two places and the two disagreed, E23).
   A translator who sees only one batch cannot follow a document-wide rule such as "give the original term alongside only the first time" -- handle such rules with the glossary.
 - **Stop once when conversion is done.** Show the per-page check and the sample results, and ask whether to go on to translation. If the contamination is heavy, translating it is pointless.
-- **What to report at the end**: the number of units and how many were translated; what is missing (units that carry the source as is); batches the reviewer translated directly; the check results (counts of `error`, `suspect`
+- **What to report at the end**: the conversion tool; the number of formulas and the formulas left as images; the number of renderings changed in the glossary; the number of units and how many were translated; what is missing (units that carry the source as is); batches the reviewer translated directly; the check results (counts of `error`, `suspect`
   and `watch` findings, with representative cases); the term compliance rate; style mixing; what you found by reading the output yourself and its stage of origin; the output paths. Do not report only "checks passed".
 
 ## How it connects to other skills

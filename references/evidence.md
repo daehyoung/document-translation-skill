@@ -81,6 +81,196 @@ sample size). A number without its conditions cannot be carried over to another 
 - Letting an LLM decide whether to join was only benchmarked, not adopted (rules alone got 15/15).
 - Source (tr-agent, private): T-032 §8, T-031 §8.2–§8.3
 
+**E40 Spaces inserted by the converter survive translation** [measured · one document, docling conversion only]
+- The `source.md` of arXiv 2512.24601v3 (43 pages, converted with docling) had spaces inside URLs in 48 places, spaces before punctuation in 108–119 places, and 2 spaced email addresses.
+  The three runs that did not fix these during clean-up (translation models qwen3.8-27b, gemma-4-31b, claude-fable-5-2) left 47–48 URLs broken in the final document;
+  only the run that fixed the URLs during clean-up (qwen4-35b) had 0. Neither the translation model nor review fixes them.
+- On the translation side, 11 cases of the 「있다 .」 pattern and 39 particles spaced after Latin text or math newly appeared (claude-fable-5-2 run).
+- Running `despace` on the `translated.json` of the four runs and assembling again brings all of these patterns to 0 (one particle after a URL is left on purpose),
+  and the characters other than spaces, and the code blocks, are the same as before. Of the changed places, the 59 involving Hangul were read, and none was attached wrongly.
+- Two other papers (2501.12948v2, 2611.28298v1) had 0–1 places in the source and 0 in the translation. This defect depends on the document and the conversion.
+- Not fixed: 2 URLs cut at a hyphen at the end of a line. Whether the rules join things wrongly in other documents was checked only on these three documents (2026-12-09).
+- Source (author's run records, private): this skill's tests, 2512.24601v3 run-004 to run-006 and an earlier run-001
+
+**E42 Formulas that could not be read are rendered one at a time, with the image shown** [measured · one document, rendering claude-sonnet-5-5, review claude-opus-5-5]
+- Converting arXiv 2501.09223v4 (315 pages) with docling left 327 formulas as nothing but `<!-- formula-not-decoded -->`.
+  The skill run substituted images cropped from the PDF (neither searchable nor translated); a run that left the job to one session without the skill wrote
+  313 LaTeX formulas from the text layer alone, and of 3 compared against the images only 1 matched (superscripts became subscripts, a script L became a plain L).
+- The formula stage (image + text layer, one call per formula): answers came back for all 327; the code checks rejected 0 and flagged 5 as watch items (counted again after rules were
+  added later, 1 rejected -- `\tag` was inside aligned). Review approved 316, patched 10 and rejected 1.
+  - The 10 patches: bracket size 4, font 3 (sans-serif, bold), the span of an underbrace 1, position of a period 1, environment 1. Only the underbrace one changed the meaning.
+  - The 1 rejection: a footnote paragraph classified as a formula (a classification error by the converter). It stays as an image.
+  - The two formulas that were wrong above ((4.44), (6.6)) came out matching the image in this stage. Three more, chosen at random, were compared against the images and matched.
+- Time: rendering, 327 calls in about 4 minutes; review, 327 calls in about 10 minutes (each split into four lanes run together).
+- Not measured: nobody compared all 316 approved formulas by hand. It was not run with models that cannot read images, or with local models. Inline math is not handled.
+- Position (added the same day): the converter placed eq. (4.54) after eqs. (4.55) and (4.56), in the middle of another sentence. Looking for suspect formulas by number order and page coordinates
+  catches 4 of 86 in chapter 4 and 8 of 327 in the whole book (eq. 4.54 is caught by both signals). Given the page image and the block list, the model (claude-sonnet-5-5)
+  answered "move" only for eq. (4.54) in both sets, and "keep" for the rest (formulas in footnotes and the like). The place it chose is the same place the session model had moved it to by hand in an earlier run.
+- Answer format (added the same day): at first, answers were received as `{"latex": "..."}`. Of 473 answers (sonnet 413, qwen4-35b 60), 1 was broken entirely (qwen4; it
+  was accepted as a formula and leaked into the final document), and 0 were stored with commands turned into control characters. But `json.loads('{"latex": "\\frac \\theta \\tag"}')`
+  returns text containing a form feed and a tab without any error -- it simply had not happened yet; the path was open. After switching to fenced blocks, 40 formulas were run again (sonnet rendering, opus review):
+  all 40 were readable, passed the code checks, and were approved (including eqs. (4.55–4.56), where in the JSON form `\\tag` had ended up inside aligned and needed fixing; this time they were right first time).
+  Running the 60 formulas of the same 20 pages in the new format with a local model (qwen4-35b-a3b-ud-iq4xs-mtp, doing both rendering and review): all 60 rendering answers were a single fenced block,
+  all 60 review answers started with a `DECISION:` line, 0 unreadable answers (1 in the JSON form), 0 control characters. Rendering 197 seconds, review 165 seconds.
+  Rejected by the code checks: 2 (`\\tag` inside aligned) -> fixed by review. Review approved 56 and patched 4.
+  **One of the 4 patches turned a correct formula into a wrong one** (eq. 4.62: the image has bold x, y, but review changed them to regular type, saying they were "not bold"). The other 3 were correct patches
+  (a missing equals sign 1, `\\tag` position 2). This is what happens when the rendering model reviews its own work -- the basis for the rule that review goes to a different model.
+  **A different model was not better**: reviewing the same 60 (rendered by qwen4) with gemma-4-31b-q6kxl, reasoning off, gave approved 22, patched 36, patches not accepted 2, 754 seconds.
+  Of the 36 patches, 8 changed nothing but whitespace (only the reason was invented); of the 28 that did change something, the 7 compared against the images were 3 correct patches (the same three as qwen4's above), 3 wrong patches
+  (script 𝒟 made a plain D 2, a non-bold s made bold 1), and 1 that only changed decoration. 7 patches stripped script letters, and 4 changed boldness.
+  Two smaller gemma models (reasoning off) were worse. Both hardly approve anything: gemma-4-12b-q8-mtp approved 8 and patched 51 (26 of which changed nothing), 578 seconds.
+  The 25 it actually changed include several patches that invent things not in the image -- θ to θ̄ or ϑ, φ to φ̂, a dot added to a tilde, bold x, y to regular or roman,
+  `\\frac{1}{\\beta}` to `\\frac{1}{2}`, a command that does not exist (`\\succrapp`). gemma-4-e4b-q8 approved 9, patched 43 (26 changed nothing) and rejected 6, 96 seconds.
+  The 17 it changed are mostly bracket sizes and braces, but mixed in are a script L made plain, a fraction turned into a slash, and aligned stripped away.
+  These three gemma models, under these conditions, are not used as formula reviewers. gemma with reasoning on was not measured.
+  **A review given only the text layer, with no image, and told to "fix only what the text layer proves"** (muse-glimmer-30b-q6kxl, reasoning off; this model did not take image input on the server):
+  approved 55, patched 5, rejected 0. All 5 patches were correct -- a missing equals sign 1, `\\tag` position 2, an alignment mark `&` outside an environment 2 (the other reviews and the code checks had all missed these two,
+  so they were added to the code checks). It left alone the formulas that the local reviews which saw the image had patched wrongly (eq. 4.62 and others). On the other hand, it cannot see fonts, superscripts or subscripts, and it is slow (81 minutes for 60, median 81 seconds each).
+  The question template is different (no image, a narrower scope of what may be fixed), so this cannot tell whether the difference comes from the model or from the question.
+  **Giving the same model the image and asking with the skill's review template unchanged** (with the image encoder loaded on the server and dflash speculative decoding on, reasoning off, 2 calls at a time): approved 53, patched 7, rejected 0,
+  total call time 2,663 seconds (median 40 seconds each, about 23 minutes of wall-clock time). All 7 patches were compared against the images and all were correct -- a missing equals sign 1, `\\tag` position 2, `&` outside an environment 2,
+  a Q wrongly rendered in script 1 (eq. 4.29), the range of a sum stacked over two lines 1 (eq. 4.57). The last two could not be caught from the text layer alone.
+  It approved all four formulas the other local reviews had patched wrongly (eqs. 4.62, 4.37, 4.40, 4.41). Whether errors remain in the 53 it approved was not checked.
+  **Of the local models measured, the only one usable for formula review is muse-glimmer-30b under this condition.** The text-only template is in the author's run records (private). The review model has to be not just "a different model" but "a model that can tell fonts apart in the image"
+  (opus patched 10 of the same book's 327, and every one examined was correct).
+- Source (author's run records, private): this skill's tests (2026-12-09), formula tests (position tests on chapter 4 and on the whole book; answer-format test)
+
+**E43 Three code checks added: numbers dropped in conversion, missing citations, English left over** [measured · two documents, four runs]
+- Dropped numbers (`convert-check`): in the docling conversion of arXiv 2512.24601v3, 12 values in 17 places in Tables 1, 2 and 3 were missing (37.0, 93.0, 99.0, etc.).
+  None of the five skill runs that translated from this conversion noticed (the per-page character check passed). Running the same check on chapter 4 (49 pages) of another book gives 0
+  (86 kinds were caught before equation numbers and section headings were excluded).
+- Missing citations (`check`'s citation): 6 units in the qwen3.8-flash-next skill run (that run itself had found 4 units and one section). 0 in the three claude runs.
+- English left over (`check`'s english-residue; units where three or more lowercase English words from the source remain): flash-next 30, sonnet 33, opus 1, the chapter 4 run 3.
+  Sonnet's 33 are benchmark labels (`numeric value`, `human being`) deliberately kept in the original -- these are candidates, not verdicts.
+  It counts more narrowly than the 144 units the flash-next run counted on its own (three or more English words, capitals included).
+- Running `review-flags` on the flash-next run regroups 131 units, with the reasons they were caught, into 13 review batches. How much actually gets fixed when that review is run was not measured.
+- Source (author's run records, private): this skill's tests (2026-12-09), comparison of the 2512.24601v3 runs
+
+**E41 A glossary asked 25 terms at a time, call by call, gives the same word diverging renderings** [measured · eight glossaries, claude-family and local models]
+- The 1,184-entry glossary of the 315-page book (claude-sonnet-5-5, 48 calls): entries containing `fine-tuning` split into 파인튜닝 6, 미세조정 2, 미세 조정 1;
+  `context` into 문맥 10, 컨텍스트 6; `task` into 태스크 5, 과제 4; and `inference` and `reasoning` were both 「추론」.
+  The translation followed the glossary 97.2% of the time, and 파인튜닝 262, 미세 조정 41 and 미세조정 23 ended up mixed in the text. The version one session translated without the skill had 미세조정 336.
+  Entries within the same group (one call) agreed with each other. In the 43-page paper (148–231 terms, 6–10 groups) this did not show.
+- Giving a model the whole glossary and having it look for these (reference: 15 groups): opus 14, haiku 11, sonnet 7. Invented findings: 1 of 290.
+- `glossary-check` (code): the first version worked well only on the glossary it was built with -- on four unseen glossaries, recall 45% (10/22), precision 36%.
+  After the rules were fixed (last word, first word, common piece, remainder, spacing, abbreviation), on two unseen glossaries (Think Python, 2nd edition, 747 entries;
+  an RL overview book, 1,805 entries; reference = the groups opus and haiku found by reading them through) it produced 61 of 71 groups (86%) as candidates.
+  Of 187 candidates, 77 (41%) overlapped the reference -- the model has to filter out the rest. All 228 planted defects (last word, first word, middle word,
+  spacing) were produced. However, the defects planted in Think Python were used to fix the rules (89% before the fix).
+- Fixing through model answers to the candidates (claude-sonnet-5-5): 50 renderings changed in the 1,184 entries and 140 in the 1,805. fine-tuning,
+  task, context, likelihood and parameter were each unified, and `beam search` changed to 탐색 while `web search` stayed 검색.
+  The model left `inference`/`reasoning` as they were. Whether all the changed renderings are correct was checked only on a sample of 12.
+- Misses: synonyms made of different words (`child class`/`subclass`, `payoff`/`reward`), and words with no stand-alone entry diverging in the text.
+- Stand-alone entries (added the same day): in the chapter 4 test, fine-tuning ended up in one form, but task split into 과제 37, 태스크 22, 작업 30 -- the 238 term candidates had
+  `seed tasks` and `NLP classification tasks` but not `task`. `keyword-heads` adds 15 to those candidates (model, function, learning, loss, data,
+  task, etc.). Whether adding them reduces divergence in an actual translation was not measured.
+- Source (author's run records, private): this skill's tests (2026-12-09), glossary-check tests, the 2501.09223v4 glossary review test
+
+**E44 The fixed skill run end to end with a single local model** [measured · one document, 20 pages, qwen4-35b-a3b-ud-iq4xs-mtp (IQ4_XS) doing the session, translation, review and formulas, 1 run]
+- 20 pages of chapter 4 of the 315-page book (the stretch containing eq. 4.54 and formulas in footnotes), 41 minutes, 184 model calls (translation 20, review 29, formula rendering 61, formula review 61, position 3, terms 12).
+- All the new stages were run: `convert-check` (0 dropped numbers), `formula-batches --mark` (60), `formula-positions` (4 suspects), `keyword-heads` (12 added),
+  `glossary-check` (12 of 18 candidates fixed), `review-flags` (16 units reviewed again, 4 patched), and `formula-apply` after assembly.
+- All 60 formulas went in as LaTeX (review approved 54, patched 6). This model reads images (the calling environment has to be configured to send images to it).
+- All 368 units translated and reviewed (46 sentence patches, 0 rejections). Glossary compliance 99.0%. Caught by review: Japanese and Chinese characters mixed in 2, mistranslations 2. Missed: a translation cut off where Chinese crept in 1 (caught by the code checks), a caption form 1.
+- The session model moved eq. (4.54) first, during clean-up, by looking at the page image, and after that `formula-positions` answered "keep". Whether the tool alone would move it cannot be seen from this run (in the sonnet test of E42 it was moved).
+- Not fixed: task as 과제 7, 작업 6, and parameter as 매개변수 18, 파라미터 2 -- `keyword-heads` did not add these two (neither was the last word of two or more compounds).
+- Tool defect this run found: a broken JSON answer was accepted as a formula and leaked into the final document (1; the run found it itself and asked again) -> fixed.
+- Source (author's run records, private): the 2501.09223v4 new-tool test, run-002-qwen4 report
+
+**E45 When translation review is left to small models** [measured · one document, 20 pages, translation qwen4-35b (IQ4_XS), review gemma-4-e4b-q8 and gemma-4-12b-q8-mtp, reasoning off, 1 run each]
+- Material: qwen4-35b's first translation of 367 units (before review). 11 units with kana or Chinese characters mixed in (`これが`, `소节`, `주意`, `より`), 10 units with English words left in (`Often`, `besides`, `although` repeated, `표기onz`).
+- gemma-4-12b: 25 batches, 62 seconds. 20 batches patched, 31 units changed. It fixed all 21 units above and also caught one mistranslation ("not easy" rendered as 「어렵지 않으며」, "it is not difficult").
+  Every change in the 31 units was read: 1 wrong patch (it dropped 「만」, the word for "only"), 1 with a slightly changed meaning, 1 that rewrote inline math in LaTeX form, and the rest correct.
+- gemma-4-e4b: 25 batches, 26 seconds. 9 batches patched, 10 units changed. It fixed 4 of the 11 kana/Chinese-character units and 6 of the 10 English units. It missed more.
+- Both left the caption `Fig. 4.9:` as it was (a reviewer that sees only one batch cannot follow a document-wide rule).
+- For comparison: the run where qwen4 reviewed the same translation itself ended, after several rounds, with 0 kana/Chinese-character units and 1 English unit (part of the 41-minute run).
+- Not measured: mistranslations remaining in approved units, reasoning on, other documents. Formula review (looking at images) was not measured with these two models.
+- Source (author's run records, private): the 2501.09223v4 review test
+
+**E46 muse-glimmer-30b's translation, formula rendering and formula review compared with qwen4-35b** [measured · one document, 20 pages, the same questions, judged by claude-opus-5-5, 1 run each]
+- Conditions: muse-glimmer-30b-q6kxl (image encoder, dflash, 2 calls at a time, sent with reasoning off), qwen4-35b-a3b-ud-iq4xs-mtp (reasoning low, 1 call at a time). The 16 translation questions and the 60 formulas are identical character for character.
+- Translation (first translation, before review):
+
+| | glimmer | qwen4 |
+|---|---|---|
+| Units translated (368) | 368 | 367 (1 missing because an id was written wrong) |
+| Units with kana or Chinese characters mixed in | 0 | 11 |
+| Glossary compliance | 98.8% | 98.4% |
+| opus review: patched sentences / rejections / mean score | 53 / 0 / 4.04 | 55 / 0 / 3.92 |
+| Time per batch (median) | 143 s | 15 s |
+
+  A sample of 7 of opus's patches to the glimmer translation were awkward expressions and word choices (「실제에서는」->「그러나 실제로는」, 「LLMs」->「LLM」). The qwen4 side had heavy defects such as repeated English words and
+  the mistranslation of "not easy" as 「어렵지 않으며」. The numbers of patched sentences are similar, but the weight of the defects differs -- that weight was not measured in numbers.
+- Formula rendering (image + text layer -> LaTeX): glimmer passed the code checks 60/60 (qwen4 56/60), but opus review patched 15 (qwen4 9).
+  glimmer's 15: bold dropped 5, accents misread 2 (a ring read as a hat or a dot), roman/script 4, bracket size 4, underbrace span 1, and so on.
+  qwen4's 9: `\\tag` position 2, `&` outside an environment 2, a missing equals sign 1, script Q 1, the range of a stacked sum 1, the position under arg min 1, bracket size 1. For the 60 formulas, glimmer took 18 minutes and qwen4 3 minutes.
+- Formula review: E42 -- when glimmer reviewed qwen4's 60, all 7 of its patches were correct. They are the same as 7 of the 9 patches opus made to the same 60 (it missed two: the position under arg min, and a bracket size).
+- Reading: glimmer is cleaner than qwen4 in review and in translation, and no better at formula rendering (it misses more fonts and accents). It is slow (10x for translation, 6x for formula rendering).
+- Source (author's run records, private): the 2501.09223v4 glimmer evaluation
+
+**E47 Frequent words with no stand-alone glossary entry -- code produces candidates and the model chooses** [measured · two documents, qwen4-35b-a3b-ud-iq4xs-mtp (reasoning low), 1 run each]
+- Widening the criterion in code alone mixes in common words: with "2 or more in any position of a compound + 10 times in the text", 242 more words get added in the RL overview book (approach, form, simple),
+  and 44 in Think Python (return, write, while). `task` in the 20-page material (13 times in the text) never occurs in a compound, so no criterion catches it.
+- What the model chose from the `keyword-frequent` candidates: in the 20-page material (seen during development), qwen4 13 of 68, and sonnet 20 of 69 (16 in common).
+  In the 43-page paper (never seen), qwen4 8 of 80. Both models filtered out common words such as provide, approach, problem.
+- Adding the chosen words to the glossary for the 20-page material (seen during development) and translating again: training went from 학습 21 / 훈련 21 to 학습 34 / 훈련 2,
+  and parameter from 매개변수 13 / 파라미터 2 to 매개변수 15. Neither model chose `task`, so it still diverged (과제 3, 작업 7, 태스크 2).
+  This test was run without `glossary-check`, so the stand-alone entry `gradient` (그래디언트) disagreed with the compounds (그레디언트) and the form split (13 to 0 became 8 to 8) --
+  `glossary-check` reports this disagreement as a candidate (confirmed). That is why it is now run before `kwic`.
+- Translating two branches (not added / added) of the 43-page paper (never seen): of the 8 words added, baseline went from 16/20 to 20/20 in one form, while variable, token,
+  input, output and reasoning were already in one form without being added. **In this document the gain was one word.**
+  There was one harm: `rlms` got into the candidates, the glossary gave it 「재귀적 언어 모델」 ("recursive language model"), and that form appeared in 10 units of the text (the glossary had `RLM -> RLM`).
+  Abbreviations and plurals of stand-alone entries are now excluded from the candidates (`selftest`). The document was not translated again after this fix.
+- Not measured: repetition (one run per branch, so fluctuations such as a whole batch apparently not being translated are mixed in -- 38 units without Hangul in the not-added branch, 16 in the added branch);
+  `glossary-check` ran a different number of times in the two branches (once more in the added branch); words the model did not choose that actually diverged (in this document training was 학습 13 / 훈련 10, but it was not chosen).
+- Source (author's run records, private): term-frequency tests (development on chapter 4 of the 315-page book; test on the 43-page paper)
+
+**E48 Inline math -- code finds the spans, the model answers only the LaTeX of each span, and code compares the characters** [measured · three stretches of one book, rendering qwen4-35b-a3b-ud-iq4xs-mtp (reasoning low, paragraph image), review claude-opus-5-5, 1 run each]
+- Spans code found in the whole 315-page book (arXiv 2501.09223v4): 1,189 (520 paragraphs). Spans that could not be asked about because the paragraph box was not found: 0 in the ranges tested.
+- 14 unseen pages (PDF pp. 86–99, not looked at while fixing the rules): 119 spans, 52 calls, 113 seconds. Inserted 115, skipped by the model 2, not accepted by code 2
+  (an answer adding characters outside the span, an answer using a matrix environment). opus review: approved 103, patched 11, corrected answer failed the character check 1.
+  Of the 11 patches, the 5 compared against the images were all correct (typewriter imaginary unit i 3, the range on the upper line 1, a floor symbol that is separate in the text layer had been written twice 1).
+  The 17 spans in 5 paragraphs (3 patched by review, 2 at random) were compared against the images after review, and all matched. Lines where characters outside the spans changed after insertion: 0 (48 lines, verified by code).
+- The 20 pages seen during development (chapter 4): all 160 spans were inserted, and opus patched 20 (bold dropped 12, a Q wrongly rendered in script 1, and the rest notation such as `\boldsymbol` changed to `\mathbf` -- dropping bold is the same habit as in qwen4's formula rendering, E46).
+  The 20 patches were not each compared against the images (in the pre-review answers, 2 cases of dropped bold and the script Q were confirmed against the images).
+  Segmenting and translating that source (qwen4, 16 batches): masked units 82, placeholders not returned 0, `inline-math` check 0, glossary compliance 98.5%.
+- Found while fixing (all have examples in `selftest`): the sentence's closing bracket put into a span; the `;` of `&gt;` taken as punctuation; spans broken at detached accent marks (`y ˆ θ`);
+  an answer that dropped a bracket of the span passing the character check; a fraction split into two halves at a word subscript (`D mini`); a word inside the sentence's own brackets (`where`) getting into the formula;
+  money (`$1.50 - $2.75`) read as inline math.
+- What it cannot do: formulas whose subscript is a word (`h last`, `Pr knn`) break at the word, and only part gets replaced. With qwen4 alone and no review, font-level errors remain
+  (review patched 20 of 160 in the 20 pages and 11 of 115 in the 14 pages). Not every span that review approved was compared against the images.
+- Not measured: other books (with different fonts and formula density), review by local models (in formula review, gemma patched correct formulas into wrong ones, E42), a whole-book run (about 520 calls).
+- Source (author's run records, private): inline-math tests (development on chapter 4, an end-to-end on chapter 4, pp. 55–70 of the 315-page book -- looked at while fixing the rules, pp. 100–115 with 19 spans, pp. 86–99)
+
+**E49 Defects found by running the skill with the two new stages end to end, and what was fixed** [measured · one document, 20 pages, session and translation claude-sonnet-5-5, review claude-opus-5-5, 1 run. Post-fix check on another 10 pages of the same book, 1 run]
+- Run: the first 20 pages of chapter 2 of an RL overview book (arXiv 2412.05265v5, CC BY 4.0), 17 minutes. All 450 units translated and reviewed (0 rejections), all 56 numbered formulas in as LaTeX,
+  198 of 209 inline math spans inserted, glossary of 192 entries (`keyword-frequent` added 28), glossary compliance 81.4%.
+  The new stages ran in the right order from reading the skill documents alone (`keyword-frequent` before `kwic`, segmenting `source.inline.md`).
+- What the run's model found by reading the final document (the checks had first passed with 0 errors):
+  `despace` split `γ = 0 . 9` into `0. 9`, giving `$\gamma = 0$. 9` (13 places). `inline-math` broke spans at `∗`, colons and decimal points, so only fragments became math (15 reverted by hand,
+  dozens of spans not caught). 8 footnotes starting with `<sup>n</sup>` were classified as HTML blocks and not translated. `keyword-frequent` counted the command names in `$\gamma$` as words,
+  so `gamma`, `lambda` and `max` became terms (most of the 186 units sent back to review were those false alarms). 3 formulas where the formula box took in the next line, so two lines became one formula
+  (`formula-merge`'s "number not in \tag" warning was a real defect). 37 wrong particles after math (`$V_k$은`).
+- Fixed (all with examples in `selftest`; the first four were reproduced with the same input before being fixed): the space before a decimal point is not removed; spans are not broken at decimal points, colons, `∗` or `µ`;
+  a short capitalized name before math goes into the span; fragments starting with an operator and reference numbers are not produced; the transpose sign is counted as the letter T;
+  lines starting with an inline tag are segmented as paragraphs; `segment` and `check` report HTML blocks containing English sentences;
+  term candidates and the glossary compliance check ignore the inside of `$...$` and glyph names.
+- Span finding after the fix: on the cleaned-up source of those 20 pages, 232 -> 250 spans (184 the same, 32 fragments gone, 48 newly caught). On another book (315 pages), 1,201 -> 1,181.
+- After the fix, on 10 unseen pages (pp. 65–74 of the same book, run with only `despace` applied to the conversion output; rendering sonnet, review opus): all 117 spans were inserted and review approved all of them.
+  0 places with decimal-point or colon fragments left beside the math. 16 read at random looked fine in shape, but they were not compared against the images.
+  On the preceding 10 pages (pp. 55–64, used for the fixes), 73 of 86 spans were inserted -- the ones not accepted involved the micro sign in `µ θ ( s t )`, a range colon attached on the left, and the transpose sign, and those were fixed.
+- Equation numbers: if the number differs from `\tag`, or the LaTeX has a number that is not in the text layer, the formula is not accepted. Run again on past material, this catches only those 3 among the first 56 answers for the 20 RL pages,
+  0 among the 315-page book's 327 (sonnet) and muse-glimmer's 60, and 1 among qwen4's 60 (of two numbers, the last was not written as `\tag`).
+  With "a line of a neighbouring formula may be cropped into the image together with it; render only the formula carrying the text layer's number" added to the question and review templates, the same 56 were rendered again (sonnet, review opus):
+  all 56 passed the code checks, and those 3 came out as one line in the first answer (review approved 52, patched 4). The revised templates were not tried on another book.
+- Particles after math: instructions in the translation template cannot fix this -- the translation model sees `$...$` only as a placeholder. So `despace` (on the translation) corrects particles by how the formula's last symbol is read aloud.
+  In the translations of the two runs there were 93 and 91 particles right after math, of which 41 and 43 did not match the final consonant (the model was in effect guessing half and half). Endings whose reading is unknown
+  (superscript, fraction, word) numbered 7 and 15, and are left alone. A random sample of 44 changes was read, after which superscripts and fractions were excluded. Cases where a person reads a formula differently
+  (someone who reads `$V(s)$` as 「s 의 브이」 rather than 「브이 에스」) cannot be told apart.
+- Not fixed: algorithm pseudocode flattened onto one line,
+  formulas whose subscript is a word, a way to re-render only some formulas with `formula-merge`. The fixed skill was not run end to end again. It was not run with local models.
+- Source (author's run records, private): the 2412.05265v5 end-to-end run-001 report, inline-math tests on pp. 55–64 and pp. 65–74
+
 ## Translation calls
 
 **E7 Take only the translation from the model, and re-attach the source field from the input** [measured · any model; observed on translategemma]

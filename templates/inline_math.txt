@@ -1,0 +1,24 @@
+The attached image is ONE paragraph cropped from a PDF page. The PDF text extractor flattened the mathematics inside the sentences: subscripts and superscripts became plain letters separated by spaces (for example "x i +1" for x with subscript i+1, or "∑ n i =1 a i" for a sum from i=1 to n of a_i).
+
+Below is the extracted text of the paragraph. The flattened math spans are marked as ⟦N: ...⟧. For EACH numbered span, write the LaTeX for exactly that span as it is printed in the image.
+
+RULES:
+1. The IMAGE is the source of truth for the shape: which letters are subscripts or superscripts, fractions, limits of sums, hats, bars, bold, calligraphic or blackboard letters.
+2. Write only what is inside the span: do not add words or symbols from outside the marks, do not drop any letter or digit of the span, do not simplify or correct the mathematics.
+3. No $ signs, no \tag, no line breaks, no environments (\begin). One line per span.
+4. A span may begin with the English article "a" that was marked by mistake (as in "a d -dimensional vector", where only d is mathematics). Then leave that article out of the LaTeX. If the "a" is a variable in the image (such as a with a subscript), keep it.
+5. If a span is not mathematics (ordinary words that were marked by mistake) or you cannot find it in the image, answer SKIP for it.
+
+Return ONLY one fenced block with one line per span, exactly like this, with nothing before or after it:
+```text
+1: <LaTeX>
+2: <LaTeX>
+3: SKIP
+```
+Do NOT answer in JSON. Write each backslash once, as in normal LaTeX (\theta, \frac).
+
+[PARAGRAPH TEXT]
+{text}
+
+[SPANS]
+{spans}

@@ -1,0 +1,19 @@
+The attached image is ONE display equation cropped from a PDF page. Transcribe it into LaTeX.
+
+RULES:
+1. The IMAGE is the source of truth. Reproduce exactly what is printed: every symbol, subscript vs superscript, hats/bars/tildes, bold vs italic vs calligraphic vs blackboard letters (\mathbf, \mathcal, \mathbb), brackets and their sizes, fractions, limits under sums and arg max, punctuation at the end.
+2. Do not simplify, correct, or complete the mathematics. Do not add anything that is not in the image.
+3. If the equation has a number at the right margin such as (2.61), put it as \tag{2.61}. No number -> no \tag.
+4. Multi-line or aligned equations: use \begin{aligned} ... \end{aligned}, with \tag AFTER \end{aligned} (never inside). Never use align, align*, equation, gather or eqnarray: the result is placed inside $$ ... $$. Cases: \begin{cases}. Several numbered lines in one image: one \tag only is possible, so use the last number and keep the others as \qquad\text{(4.54)} at the end of their lines.
+4b. The crop can include a line that belongs to the NEXT or PREVIOUS equation (its number is not in the text layer below). Transcribe only the equation whose number appears in the text layer; leave the neighbouring line and its number out.
+5. Output only the body of the equation: no $$, no \[ \], no \begin{equation}.
+6. The text layer below is what the PDF text extractor gave for this equation. Superscripts, subscripts and fractions are flattened and symbols may be missing or garbled, so use it only to confirm letters, words and numbers that are hard to read in the image.
+
+Return ONLY the LaTeX body inside one fenced block, exactly like this, with nothing before or after it:
+```latex
+<LaTeX body>
+```
+Do NOT answer in JSON. Write each backslash once, as in normal LaTeX (\frac, \tag).
+
+[TEXT LAYER]
+{text_layer}

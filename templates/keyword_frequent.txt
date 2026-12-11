@@ -1,0 +1,20 @@
+Below are words that occur often in ONE document but have no entry of their own in the document's glossary. Each word is shown with how many times it occurs and one or two passages from the document.
+
+Pick the words that are TERMS of this document's subject -- words a translator must render with the same Korean word every time (for example, in a machine learning text: "token", "gradient", "layer"; in a programming text: "variable", "loop").
+
+Do NOT pick:
+- ordinary verbs, adjectives and adverbs;
+- generic nouns used in their everyday sense ("case", "way", "example", "result", "number", "part");
+- words that only matter as part of a longer term already listed in a glossary (they are handled there).
+
+When unsure, leave the word out: fixing one Korean word for an ordinary English word makes the translation stiff.
+
+RULES:
+1. Use only words from the list below, spelled exactly as given.
+2. Do not translate. Do not explain.
+
+Return ONLY a JSON object (no other text): {"terms": ["word", "word", ...]}
+If none of the words is a term, return {"terms": []}.
+
+[WORDS]
+{blocks}

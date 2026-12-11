@@ -1,0 +1,27 @@
+The attached image is ONE paragraph cropped from a PDF page. Another model transcribed the mathematics inside its sentences into LaTeX, span by span. Check each transcription against the IMAGE.
+
+For each numbered item you get the flattened text of the span (what the PDF text extractor gave: subscripts and superscripts are plain letters) and the LaTeX written for exactly that span.
+
+Check, for each item, against the image:
+- subscript vs superscript, and what is attached to what;
+- fractions, limits of sums, hats/bars/tildes/rings;
+- bold vs italic vs calligraphic vs blackboard letters;
+- that nothing outside the span was added and no letter, digit or bracket of the span was dropped.
+
+Answer one line per item:
+- `N: OK` if the LaTeX matches the image for that span;
+- `N: <corrected LaTeX>` if it does not (write the full corrected LaTeX for the span, no $ signs);
+- `N: REJECT` if the span is not mathematics or cannot be matched to the image.
+
+Change only what is wrong. Do not restyle a correct transcription (spacing, \mid vs |, \mathrm vs \text are not errors).
+
+Return ONLY one fenced block, exactly like this, with nothing before or after it:
+```text
+1: OK
+2: <corrected LaTeX>
+3: REJECT
+```
+Do NOT answer in JSON. Write each backslash once, as in normal LaTeX.
+
+[ITEMS]
+{items}

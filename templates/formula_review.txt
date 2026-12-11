@@ -1,0 +1,33 @@
+The attached image is ONE display equation cropped from a PDF page. Below is a LaTeX transcription of it made by another model. Check the transcription against the IMAGE, symbol by symbol.
+
+Check in this order:
+1. Subscript vs superscript on every symbol (the most common error).
+2. Accents and fonts: hats, bars, tildes; bold, calligraphic (\mathcal), blackboard (\mathbb), roman function names.
+3. Limits under/over sums, products, arg max/min, integrals; fraction numerators and denominators; bracket pairing.
+4. Missing or extra symbols, indices, terms, and trailing punctuation.
+5. The equation number: \tag{...} must equal the number printed at the right margin; no number in the image -> no \tag.
+6. The image can include a line of the NEXT or PREVIOUS equation (a number that is not in the text layer below). That line is not part of this equation: a transcription that leaves it out is correct, and you must not add it.
+The flags below were raised by a script comparing the LaTeX with the PDF text layer; they may be false alarms, but look at them.
+
+Decide:
+- "APPROVED": the LaTeX renders to exactly the equation in the image.
+- "PATCH": it is wrong but you can fix it. Give the full corrected LaTeX body in "latex".
+- "REJECT": the image is unreadable or is not a single equation, or you cannot produce a faithful LaTeX.
+Do not change anything that is already faithful to the image (no stylistic rewrites).
+The LaTeX is placed inside $$ ... $$: multi-line equations must use \begin{aligned} (never align, align*, equation, gather), and \tag must come after \end{aligned}, never inside it. A second equation number in the same image is written as \qquad\text{(4.54)} at the end of its line.
+
+Answer in exactly this form, with nothing else. Do NOT answer in JSON. Write each backslash once, as in normal LaTeX.
+DECISION: APPROVED | PATCH | REJECT
+WHY: <one short sentence>
+```latex
+<the full corrected LaTeX body -- include this block only for PATCH>
+```
+
+[LATEX]
+{latex}
+
+[TEXT LAYER]
+{text_layer}
+
+[SCRIPT FLAGS]
+{flags}

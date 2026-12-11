@@ -1,0 +1,19 @@
+Below are groups of glossary entries (English term -> Korean translation) from ONE document's glossary. The entries were decided in separate calls, so the same English word may have been translated differently across entries. A script flagged these groups as CANDIDATES; many are false alarms.
+
+For each group decide:
+- If the same English word (same meaning) is rendered with different Korean words, or only spacing/hyphenation differs, UNIFY: pick one rendering (prefer the one used by most entries; prefer established Korean technical usage) and give the corrected Korean for every entry that must change.
+- If the difference is correct because the meanings differ (e.g. "tree search" = 탐색 vs "web search" = 검색), or the flagged entries are unrelated, change nothing.
+- [same-korean] groups: different English terms share one Korean translation. Change one of them only if the two terms mean different things in this field and must be distinguishable (e.g. inference vs reasoning). Spelling variants and abbreviations stay as they are.
+- [non-hangul] groups: the Korean contains Chinese characters or kana. Give a Korean (Hangul) translation.
+
+RULES:
+1. Change only what is needed for consistency. Do not improve translations for other reasons.
+2. Keep product names, identifiers and acronyms in their original form.
+3. Give the FULL corrected Korean translation of each entry you change, not just the changed word.
+4. Use only entries listed below as keys, spelled exactly as given.
+
+Return ONLY a JSON object (no other text): {"fix": {"<English term>": "<corrected Korean>", ...}}
+If nothing needs to change, return {"fix": {}}.
+
+[CANDIDATE GROUPS]
+{blocks}

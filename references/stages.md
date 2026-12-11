@@ -28,6 +28,10 @@ after a rule point to the evidence in [evidence.md](evidence.md). Every command 
 **Input**: the source PDF, and whether the user said it is scanned. **Output**: the raw responses and the markdown under `convert/`.
 
 - **The user decides whether it is a scanned or a digital PDF.** Do not decide by looking inside the file (E5). If the user has not said, ask.
+- **Also ask the user whether to use docling.** What to ask: whether to use it, and where it is (a `docling-serve` address or the `docling` command). Do not guess an address
+  and try it, and do not quietly fall back to `pdftotext` when it fails. Check that the answer you got is reachable (`GET <address>/health`, `docling --version`);
+  if it is not, tell the user so and what is lost, and ask again: heading depth, table cells, code box coordinates (line-break recovery), formula box coordinates (the formula stage in §2.5).
+  If the run is unattended and the instructions name no conversion tool, go with `pdftotext`, but write that in `run.md` and at the top of the report.
 - **If docling is available**, request JSON and markdown together (`to_formats=json,md`, `image_export_mode=embedded`).
   Take the structure (headings, lists, tables, figure positions) from the JSON, the figure data from the base64 in the markdown, and the table contents from the cell grid in the JSON (E3).
   - Read `status` and `errors[]` in the response. Even when `task_status` is success, the conversion may have failed (E30).
@@ -50,6 +54,7 @@ after a rule point to the evidence in [evidence.md](evidence.md). Every command 
 | Code | Do code blocks contain line breaks? If not, see the fixes below | E4 |
 | Lists | No section with a heading and an empty body; number of list items in the source vs. in the output | E3 |
 | Headings | Not every depth is 1; no fake headings (`# The M`, a lone number, code comments, a header repeated on every page) | E29, E26 |
+| Missing numbers | `python3 -I $T convert-check <converted markdown> --pdf <source.pdf>` -- lists the decimals and percentages in the PDF text layer that are not in the conversion output, with the page number and the line. Whole table cells that were dropped are caught here (per-page character counts do not show them). Things that may legitimately be missing, like tick labels in figures, are caught too; if a value belongs to a table or the body text, put it back during clean-up | E43 |
 | Joins across regions | On pages with a two-column layout, boxes or captions, read each paragraph from start to end. Even when every check above passes, text from another region may be attached in the middle of a sentence | below |
 
 **Fixes** (digital PDF, when font information is available)
@@ -89,7 +94,107 @@ after a rule point to the evidence in [evidence.md](evidence.md). Every command 
   If the markdown never puts a blank line after headings, every heading gets reported -- then look at a sample and move on.
 - **Running headers/footers**: delete them only when a line repeated verbatim on 3 or more pages (a copyright notice, the book title) shows up between body paragraphs, and
   list what you deleted in `run.md`. There is a record of this doing harm when run unconditionally (E34).
+- **Remove the spaces the converter inserted** (E40). The converter inserts spaces where the font changes and around the dots and slashes of URLs
+  (`https://github . com/ a/b`, `( RLM )`, `RLM-Qwen3-8B ,`). The translation model copies them as they are (「있다 .」, 「P 가」),
+  so remove them from the source before segmentation. Run it first without `--out` to see how many places there are and a sample, and if nothing looks wrong, write:
+  ```bash
+  python3 -I $T despace source.md                    # only counts. See more of the changed places with --show N
+  python3 -I $T despace source.md --out source.md    # verifies the characters are the same once spaces are removed; if not, writes nothing
+  ```
+  - What it fixes: spaces inside URLs, email addresses, spaces inside parentheses around a single word, spaces before `.,;`, spaces around the decimal point of percentages (`28 . 3%`). Fenced code, `$$` blocks, and inline code and math are not touched.
+  - What it does not fix (decide separately if you see them): `\_` (a normal escape; removing it may turn text italic), entities such as `&lt;` (the characters would change),
+    decimals like `3 . 5` (cannot be told apart from a sentence end -- a ` . ` between digits is left alone. At one point `γ = 0 . 9` was split into `0. 9` and the inline math became `$\gamma = 0$. 9`, E49),
+    spaces before a colon, URLs cut at a hyphen at the end of a line.
+  - In many documents "none" is normal (two papers with a clean text layer had 0 and 1 places). Even if it is 0, write in `run.md` that you ran it.
 - **Check that the source language is English.** If it is not, stop (E31).
+
+## 2.5. Formulas -- name the formulas that could not be read, render them as LaTeX one by one, and put them in after assembly
+
+**Input**: the docling JSON, the source PDF, the converted markdown. **Output**: `formulas.json`, formula images, the source with named markers, and, after assembly, the translation with `$$` blocks.
+If the conversion output contains no `<!-- formula-not-decoded -->` at all, skip this.
+**Before starting, check that a model that reads images is available** (the image-input field in the calling tool's model list). If there is none, do only the naming and the position check
+in this stage and leave the formulas as images -- do not have LaTeX written from the text layer alone.
+
+```bash
+# (1) right after conversion, before clean-up: crop an image of each formula and name the placeholders
+python3 -I $T formula-batches convert/doc.json --pdf <source.pdf> --out-dir formulas --out formulas.json \
+        --template $TPL/formula.txt --mark <converted markdown>          # <!-- formula-not-decoded --> -> <!-- formula:f0001 -->
+# (2) do the clean-up (§2). Markers may be moved, but must not be deleted
+# (3) ask the model only about formulas whose position is suspicious, and move the markers
+python3 -I $T formula-positions source.md formulas.json --src-dir formulas --out-dir formula-pos --template $TPL/formula_position.txt
+#   -> model (one that reads images). Answer {"decision": "KEEP|MOVE", "after": <block number>}
+python3 -I $T formula-move source.md formula-pos --formulas formulas.json --out source.md
+# (4) render the formulas and review them -- this may run separately from translation (if there are many, use the calling tool's concurrent execution)
+#   formulas/f0001.prompt.txt (+ the image listed in .prompt.files) -> model -> formulas/f0001.out.json (one ```latex fenced block, not JSON)
+python3 -I $T formula-merge formulas.json formulas --out formulas.json            # bracket pairs, equation numbers, missing symbols
+python3 -I $T formula-review-batches formulas.json --src-dir formulas --out-dir formula-review --template $TPL/formula_review.txt
+#   -> review model (a different model from the one that rendered them). The answer is a `DECISION: APPROVED|PATCH|REJECT` line, a `WHY:` line, and a ```latex block only when patching
+python3 -I $T formula-apply-review formulas.json formula-review --out formulas.json
+# (5) after assembly (§8), find the markers in the translation by name and replace them
+python3 -I $T formula-apply out/<document>.ko.md formulas.json --out out/<document>.ko.md --image-prefix formulas/
+```
+
+- **Name the placeholders.** Without names, pairs can only be matched as "the n-th placeholder in the source = the n-th formula from the converter", so moving or deleting one
+  placeholder during clean-up misaligns everything after it. `segment` treats a named marker (`<!-- formula:f0001 -->`) as a block not to translate and puts it back unchanged
+  at assembly, so the substitution can wait until the very end. That is why formula rendering runs separately from translation, and rendering one formula again does not touch the translation.
+- **Code suspects the position, and the model decides.** There are two signals of suspicion: equation numbers do not increase in the order the formulas sit in the document, and the converter's reading order
+  does not match the position on the page (above the preceding item on the same page). Legitimate cases such as formulas in footnotes are caught too, so these are candidates. The model gets the page image, the formula image,
+  and a numbered list of the 10 blocks before and after, and answers only "keep" or "after block N" -- **the model does not rewrite the source.** `formula-move` moves only the one marker line,
+  and verifies that the characters, apart from the marker, are the same except for whitespace. If the marker was splitting a sentence (the text before ends without sentence-final punctuation and the text after starts lowercase), it joins that place.
+  Measured in E42 -- 4 suspects among 86 formulas in chapter 4 (1 moved), 8 suspects among 327 in the whole book (1 moved).
+- **Formulas are not received in JSON.** LaTeX's backslashes and braces collide with JSON. If the model writes a single backslash, `\\frac`, `\\theta`, `\\tag`,
+  `\\beta`, `\\nabla`, `\\right` are read by JSON without any error as "form feed + rac", "tab + heta" (because `\\f \\t \\b \\n \\r` are control characters), and if it doubles them and gets it wrong,
+  the whole answer breaks. So formulas are received as a ```` ```latex ```` fenced block, and reviews as a decision line and a fenced block. The old form (`{"latex": ...}`) is still read, but
+  not accepted if there are signs of conversion into control characters (E42).
+- **One call per formula.** Do not group several like a translation batch -- one image must pair with one answer so that review can compare them one by one.
+- **The image is authoritative.** The text-layer characters (`orig`) have superscripts, subscripts and fractions flattened onto one line, so writing from them alone invents the shape.
+  In a run where one session rendered everything from the text layer alone, 1 in 3 formulas had a superscript turned into a subscript (E42).
+- **What the code checks look at**: pairs of braces, `\left`/`\right` and `\begin`/`\end`, environments that cannot be used inside `$$` (align etc.), `\tag` inside aligned (these are not accepted);
+  whether the equation number matches `\tag`, and whether an equation number not in the text layer has come into the LaTeX (these are not accepted either -- when the converter's formula box takes in a line of a neighbouring formula,
+  the model renders the two lines as one formula, and review approves it as it appears in the image. This happened to 3 formulas in 20 pages, E49. "Only the formula carrying the text layer's number" was added to the question template and the review template);
+  whether the words, Greek letters and digits of the text layer are in the LaTeX (this one is left as a watch item and passed on to review). Code cannot see whether the shape is right.
+- **What review looks at**: against the image -- superscripts and subscripts, hats and bars, bold and italic, the ranges under sums and arg max, missing symbols, equation numbers.
+  Only approved and patched formulas go in as `$$` blocks. Rejected ones, unanswered ones, and ones whose patch failed the code checks **stay as images**
+  (`![수식 f0001](formulas/f0001.png)`). List them in the report. Running `formula-batches` again asks only about the rejected ones.
+- **`formula-apply` stops if the names do not match**: a name not in the list, a formula not in the source, a name that occurs twice. If formulas with a suspicious position
+  remain undecided, it says so. An old source with only unnamed placeholders is paired in order (then the counts must be equal).
+  When moving the images into the final document, copy `formulas/*.png` to `out/formulas/`.
+- **What it does not do**: inline math (broken like `x 0`, `g ( ·; θ )`) is handled by §2.6, not this stage. Formulas docling already read as `$$` are not asked again.
+  Formulas for which docling did not even leave a placeholder cannot be found.
+
+## 2.6. Inline math -- code finds the broken spans, and the model answers only the LaTeX of each span
+
+**Input**: the cleaned-up source (`source.md`), the docling JSON, the source PDF. **Output**: `inline.json`, paragraph images, the source with the spans replaced by `$...$`.
+The converter outputs inline math as characters with subscripts and superscripts flattened out, like `π θ ( a t | s t )`, `∑ T t =1 r t` (1,189 spans in 520 paragraphs of the 315-page book).
+If `inline-math source.md` reports 0, skip this. **If there is no model that reads images, do not do it** (subscripts are not in the text layer).
+
+```bash
+# on the source after clean-up (§2) and formula positions (§2.5 (3)), before segmentation (§3)
+python3 -I $T inline-math source.md --doc-json convert/doc.json --pdf <source.pdf> --out-dir inline --out inline.json --template $TPL/inline_math.txt
+#   inline/m0001.prompt.txt (+ the paragraph image in .prompt.files) -> model that reads images -> inline/m0001.out.json (`number: LaTeX` lines, not JSON)
+python3 -I $T inline-math-apply source.md --index inline.json --out-dir inline --out source.inline.md   # inserts only answers that pass the character check
+python3 -I $T inline-math-review --index inline.json --src-dir inline --out-dir inline-review --template $TPL/inline_math_review.txt
+#   -> review model (a different model from the one that rendered them). The answer is `number: OK | corrected LaTeX | REJECT`
+python3 -I $T inline-math-review --index inline.json --out-dir inline-review --apply
+python3 -I $T inline-math-apply source.md --index inline.json --out-dir inline --out source.inline.md   # insert again with the review results. §3 segments this file
+```
+
+- **The source sentences do not pass through the model.** Code holds the position and the characters of each span, and the model is asked only, with the paragraph image, for "the LaTeX of the span marked ⟦1: ...⟧".
+  `inline-math-apply` replaces only the spans with `$...$` and leaves the characters outside them as they are. If the source has changed since the spans were found, it stops without inserting --
+  so **write the result to a different file (`source.inline.md`) and leave `source.md` as it is** (inserting again after review also starts from `source.md`).
+- **Rules for finding spans**: places where two or more Greek letters, math symbols, operators, single-letter variables, digits, brackets or function names like `log` `Pr` follow one another. One-token spans (`θ`, `t`)
+  read fine as they are, so they are not kept. Punctuation and unpaired brackets stay outside the span, and spans with unbalanced brackets (half a formula) are not produced.
+  A lone dot between digits is taken as a decimal point (`γ = 0 . 9`), and a colon between math pieces as range notation (`G t : t +1`, `r 1: T`), so neither breaks a span. A short capitalized name
+  right before math (`Adv π ( s, a )`, `TD λ`) goes into the span. Spans that start with an operator (`= 1`, `≥ V π` -- the left-hand side is a word, outside the span) and
+  reference numbers (`Figure 5.5 (c-d)`) are not produced.
+  What it misses: when a word is a subscript (`h last`, `Pr knn`, `seq x,y`), the span breaks at the word. Arithmetic examples (`5 + 5 = 10`) are caught too (harmless).
+  Algorithm pseudocode that the converter flattened onto one line (`5 G k = ∑ ... 6 δ k = ...`) is not the target of this stage -- keep it as a code block during clean-up.
+- **What the code checks look at**: whether the LaTeX has the same counts of the span's Latin letters, Greek letters and digits (if any are added or lost, the model touched something outside the span),
+  bracket counts, brace pairs, `$` `\tag` `\begin`, answers that start with a subscript. If the model leaves out the article `a` at the start of a span (`a d -dimensional`), the span is shortened to start after it.
+  Spans that fail a check and spans the model answered SKIP for **stay as in the source.** Code cannot see the shape (subscript or superscript, bold) -- review does.
+- **They are masked during translation.** `segment` masks `$...$` as a placeholder before sending, because translation answers are JSON and LaTeX backslashes break (§2.5).
+  `check` reports `inline-math` if a `$...$` from the source is not in the translation unchanged. If there is a space after the opening `$` or before the closing `$`, it is not treated as math (money).
+- Measured in E48 -- on 14 pages never seen before, 115 of 119 spans were inserted (qwen4-35b, 52 calls, 113 seconds), and review by a different model (opus) corrected 11.
 
 ## 3. Segmentation
 
@@ -101,6 +206,9 @@ python3 -I $T assemble units.json --out /tmp/rt.md --source-only   # round-trip:
 - Units: a paragraph is split into sentences; a heading, a list item, a quotation and a table cell to be translated each become one unit. A list item is not split
   into sentences (same as tr-agent).
 - Blocks that are not translated: fenced code, `$$` math, HTML blocks and comments, image-only lines. Assembly puts them back in place.
+  A line that starts with an inline tag (`sup`, `sub`, `b`, `i`, `em`, `span`, `a`, etc.), like `<sup>3</sup> This footnote ...`, is a paragraph, not an HTML block -- it is translated.
+  If an HTML block still contains English sentences, `segment` and `check` report it (it would be left out of the translation; 8 footnotes were once left in English that way, E49).
+  **Footnotes**: the converter puts footnotes in the middle of the body or at the end of the page. During clean-up, separate them into paragraphs that start with `Footnote 3: ...` or `<sup>3</sup> ...` (both get translated).
 - Ranges kept in the source language: everything from a `<!-- notranslate -->` line to a `<!-- /notranslate -->` line (both lines included) does not become translation units and is carried over
   verbatim. During clean-up, wrap what the user decided to keep in the original, such as bibliography entries. If the closing line is missing, `segment` stops.
 - Table cells: translate only cells that contain words. Leave identifiers (`create_image`, `camelCase`), numbers, short uppercase abbreviations and code cells as they are (E35).
@@ -113,6 +221,8 @@ python3 -I $T assemble units.json --out /tmp/rt.md --source-only   # round-trip:
   Fixed (2026-12-03, two arXiv papers): the abbreviation rule had never worked at all. The check runs at the position after the period, but the abbreviations were written without the period, so
   only cases followed by a number, like `Fig. 3`, happened not to be split (there is never a split before a number anyway), and `App. B` was split into two units. A period was added to each abbreviation,
   and `App.` `Sec.` `Figs.` `Eqs.` `Thm.` were added. Examples followed by an uppercase letter (`vs. Baseline`, `Dr. Smith`, `App. B of`) were added to `selftest`.
+  Fixed (2026-12-09, the 43-page RLM paper): `e.g. RLM(GPT-5, depth=2)` was split into two units, so the translation broke off at 「예를 들면.」 and `fixpunct` added a period
+  at its end. `e.g.` and `i.e.` were added (abbreviations that do not end a sentence). Sentence-initial `E.g.` `I.e.` and `cf.` were added too (2026-12-10; `etc.` and `et al.` can end a sentence, so the split after them stays). If you find this after translation, `carry` joins the old pieces when carrying them over, so send only that unit back to review.
 
 ## 4. Glossary
 
@@ -122,10 +232,17 @@ python3 -I $T assemble units.json --out /tmp/rt.md --source-only   # round-trip:
 python3 -I $T keyword-batches units.json --out-dir terms --template $TPL/keyword.txt   # asks once per 20,000-character window
 #   send terms/k0001.prompt.txt to the model and write the answer (a JSON array) to terms/k0001.out.json
 python3 -I $T keyword-merge terms --out terms.json [--seed index_terms.json]
+python3 -I $T keyword-heads terms.json units.json --out terms.json   # adds the last words of several compounds as stand-alone candidates
+python3 -I $T keyword-frequent terms.json units.json --out-dir terms --template $TPL/keyword_frequent.txt   # frequent words with no stand-alone entry, 40 at a time
+#   terms/q0001.prompt.txt -> terms/q0001.out.json ({"terms": [chosen words]})
+python3 -I $T keyword-frequent-merge terms.json --out-dir terms --out terms.json                       # adds only what the model chose
 python3 -I $T kwic units.json terms.json --out kwic.json          # collects usage examples and drops terms that are not in the body
 python3 -I $T glossary-batches kwic.json --out-dir terms --template $TPL/glossary.txt   # 25 at a time
 #   terms/t0001.prompt.txt -> terms/t0001.out.json ({term: {ko, polysemy}})
 python3 -I $T glossary-merge terms --out glossary.json
+python3 -I $T glossary-check glossary.json --out-dir terms --template $TPL/glossary_check.txt --kwic kwic.json   # candidates with diverging renderings, 15 groups at a time
+#   terms/c0001.prompt.txt -> terms/c0001.out.json ({"fix": {term: new rendering}})
+python3 -I $T glossary-fix terms --glossary glossary.json --out glossary.json
 ```
 
 - **Extract from the whole document** (E16). Sampling only the beginning, middle and end leaves gaps, and missing just three entries from the glossary lowered compliance by 15.9 percentage points (E14).
@@ -135,6 +252,27 @@ python3 -I $T glossary-merge terms --out glossary.json
 - **Drop polysemous words from the glossary** (`polysemy: true`). A mechanism that picked the sense sentence by sentence gave no benefit (E39).
 - **Ask 25 at a time.** When all 252 were asked at once, prose came back instead of a mapping table (E16). `glossary-merge` counts polysemous words, empty answers, renderings
   longer than 20 characters (usually an explanation came back instead) and terms that were never asked. **Tell the user the number of entries, and stop if there are none.**
+- **Give the last word of compounds a stand-alone entry** (`keyword-heads`, E41). If the term candidates have `downstream tasks` and `seed tasks` but not `task`,
+  the glossary does not decide `task`, and where it is not part of a compound each translation batch renders it its own way (in one chapter: 과제 37, 태스크 22, 작업 30).
+  The last word of three or more compounds (or of two or more, if it occurs over 30 times in the text) is added to the candidates. The rendering is decided by the glossary stage,
+  and `glossary-check` checks that it agrees with the compounds. What it misses: words that are not used as a last word (the parameter of `parameter-efficient`) -- the next item catches those.
+- **For frequent words with no stand-alone entry, code produces candidates and the model chooses** (`keyword-frequent`, E47). Words that never occur in a compound (`training`,
+  `parameter`) are invisible to `keyword-heads`. Code lists, with usage examples, the words that occur on their own 8 or more times per 10,000 words of text (at least 6 times) -- occurrences inside
+  compound entries are not counted -- and the model picks only the "terms whose rendering must be fixed to one". Why code does not add them by itself: most candidates are common words
+  (of 80 in the 43-page paper, the model picked 8). Fixing a rendering for common words makes the sentences stiff. Abbreviations (two or more capitals) and plurals of words that already
+  have a stand-alone entry are not put among the candidates -- when they were, the glossary gave `RLMs` a spelled-out rendering and the text got one more form.
+  LaTeX commands and glyph names (`/epsilon`) in inline math (`$...$`) are not counted as words -- when they were, `gamma`, `lambda`, `max` came up as terms and the glossary compliance check
+  filled with false alarms (E49). The glossary compliance check does not look at characters inside `$...$` either.
+  **Run it before `kwic`.** That way the added words go through the glossary question and `glossary-check` (`glossary-check` catches a stand-alone entry that disagrees with the compounds).
+  Words the model does not pick still diverge (in the 20-page test, neither model picked `task` -- in that text it was used as a common word).
+- **Fix disagreements between glossary entries before translation** (E41). Because terms are asked 25 at a time separately, each call renders the same word differently
+  (`fine-tuning` 파인튜닝 / `supervised fine-tuning` 지도 미세조정). Translation follows the glossary, so this becomes inconsistency in the text as it is.
+  `glossary-check` produces **candidates**: entries with the same English last or first word but different Korean, entries that do not use the piece most of the group uses,
+  entries that differ only in spacing, different terms that got the same rendering (inference and reasoning both 추론), renderings mixing in Chinese characters.
+  More than half of the candidates are not things to fix (탐색 and 검색, rendered differently because the meanings differ). So the model is asked and returns only the entries to fix (with `--kwic`,
+  one usage example from the document goes into the question for each entry -- you need a usage example to tell whether the meanings are the same), and `glossary-fix`
+  changes only the renderings of the terms that were asked. It runs once -- do not repeat it to bring the remaining candidates down to 0.
+  What it misses: synonyms made of different words (`child class` and `subclass`), and words with no stand-alone glossary entry diverging in the text (`task`).
 - **Renderings the user gives always win.** Write them over `glossary.json` and record them in `run.md`.
 - **No forced substitution.** Replacing strings after translation is done only for product names, abbreviations and code identifiers, never for common nouns
   (it breaks Korean particles, E17). Give the glossary only as reference material in the translation prompt.
@@ -204,11 +342,20 @@ python3 -I $T merge translated.json batches --out translated.json
   checks in §9 catch these. When the review input is large, the reviewer misses defects (E32) -- values for small local models are not included in this repo.
 - **If a review response cannot be read**, that batch stays unreviewed and the next `review-batches` groups it again. Count how many.
 
+- **Send units caught by the code checks back to review** (`review-flags`, E43). The review model sometimes approves a terminology mismatch as "consistent" -- if it is not told what
+  was caught, the same answer comes back. `review-flags translated.json --glossary glossary.json --out translated.json` clears the review mark of units flagged for a glossary term not followed,
+  English left untranslated or a missing citation, and writes the reasons on the unit. The next `review-batches` puts those reasons (`flags`) into the review question.
+  It runs once. Whatever is still left goes into the report.
+- **To send translated units back to translation**, `retranslate translated.json --ids u00012,u00013 [--feedback "..."] --out translated.json`.
+  It empties the translation (the old one goes into history) so the next `batches` groups it. Do not edit `translated.json` by hand.
+- **Review outputs may be received in several folders.** `apply-review` remembers the applied batches by "name + hash of what was asked".
+
 ## 7. Post-processing
 
 ```bash
 python3 -I $T style-batches translated.json --out-dir style --template $TPL/style.txt   # optional: when polite style is mixed in
 python3 -I $T style-merge translated.json style --out translated.json
+python3 -I $T despace translated.json --out translated.json                            # always: converter spaces left in the translation
 python3 -I $T fixpunct translated.json --out translated.json                           # always, and last
 ```
 
@@ -216,6 +363,12 @@ python3 -I $T fixpunct translated.json --out translated.json                    
   sent all the prose in scope; here only the sentences that end in polite style are sent -- this removes the chance of damaging sentences that are already right, and it has not been measured.
   Lines whose number does not match, empty lines and lines that lost a placeholder are not applied; the original sentence stays.
 - **Do not change sentence endings with string rules** (`합니다` -> `한다`, polite to plain). With adjectives this produces ungrammatical sentences (175 of 661, E23).
+- **Space clean-up in the translation** (E40): `despace translated.json` fixes the translations (ko), the spans carried over untranslated (bibliography), and the lines that are not units.
+  The source (en) and code are left alone. In the translation it also attaches particles spaced after Latin text, digits and math (`P 가` -> `P가`). A particle right after a URL is
+  not attached (the link would swallow the particle). **A particle after inline math is corrected to match how the formula's last symbol is read aloud** (`$V_k$은` -> `$V_k$는`, `$x_n$는` -> `$x_n$은`,
+  `$x_1$으로` -> `$x_1$로`). The translation model sees math only as a placeholder, so it picks particles without knowing the final consonant -- in two runs about half of the particles after math were wrong (E49).
+  Formulas ending in a superscript, a fraction or a word (`\max`, `\text{ref}`) are not touched, because their reading is unknown. The 「이」 after an enumeration marker (`a)`, `(1)`) is not attached (fixed after it turned `a) 이 모델` into `a)이 모델`, 2026-12-09. Other particles are attached -- `식 (1) 은` -> `식 (1)은`. The 「이」 in `식 (1) 이 성립` cannot be told apart by code, so it stays spaced, 2026-12-10). Run it even if the source was fixed in §2 -- particles after math are newly created by translation.
+  When fixing an old run, too, run just this and assemble again (no re-translation).
 - **Sentence-final punctuation comes last** (E19). If the source ends with `.?!` and the translation ends without terminal punctuation, append the source's mark.
   Leave empty translations alone. Headings get one only when the source ends with punctuation (headings that end in a question mark). Run it again after style correction.
 
@@ -240,6 +393,8 @@ python3 -I $T assemble translated.json --out out/<document>.ko.md
 | error | missing, empty | the translation is missing or empty |
 | error | untranslated | prose whose translation is identical to the source (code and identifier lines are excluded, because for them identical is correct) |
 | error | punct-lost | the source ends as a sentence but the translation ends without punctuation -> `fixpunct` |
+| suspect | citation | a citation from the source (name + year) is not in the translation. Small models drop in-sentence citations entirely (E43) -> `review-flags` |
+| suspect | english-residue | three or more lowercase English words from the source are left as they are in the translation. Labels and examples deliberately kept in the original are caught too (E43) -> `review-flags` |
 | error | tag-intrusion, control-intrusion | an HTML tag or a model control token that is not in the source appears in the translation (threshold 0, E33) |
 | error | placeholder-left, id-leak | a placeholder is left over, or the translation contains another unit's id (suspected pair misalignment) |
 | suspect | length-ratio-high | when the source is 20 characters or more and ends as a sentence, translation / source > 1.5 -- content not in the source may have been added (E33) |

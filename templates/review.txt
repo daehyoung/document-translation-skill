@@ -11,6 +11,7 @@ Tokens of the form {{...}} are placeholders, not text. They must appear unchange
 2. Style ({style})
 3. Markdown/format preservation.
 4. Terminology: where an English term is in the glossary, 'ko' should use that Korean term.
+5. Flags: if an entry has "flags", a script found these possible defects in that entry (a glossary term not used, English words left untranslated, a citation or number missing). Check each flag against 'en' and 'ko'. If it is real, fix it with PATCH (give the full corrected 'ko'); if it is a false alarm, ignore it. Do not answer APPROVED for a flagged entry without checking its flags.
 
 Also provide:
 - "score": overall translation quality 1 (poor) to 5 (excellent).
